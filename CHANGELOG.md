@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.5] -- 2026-11-29
+
 ### Changed
 - **The oam floor moves from 0.20.2 to 0.22.0, so the `npmjs-mcp` launcher no longer runs the server on oam 0.20.2 through 0.21.x.** 0.22.0 is the latest oam release, and the server is verified on one release at a time. Verified on the installed oam 0.22.0 aarch64-pc-windows-msvc binary, whose SHA-256 matches oam's signed v0.22.0 `RELEASE-MANIFEST` (checked with `scripts/oam-release-verify.mjs` against the vendored release keys), through the launcher with `OAM_BIN` pointing at it and `NPMJS_MCP_RUNTIME=oam`, with and without `NPMJS_MCP_SANDBOX=1`, and with the launcher itself run under `oam run`: a full MCP handshake lists all 64 tools, the same names as a `NPMJS_MCP_RUNTIME=node` run, and live `npm_package` and `npm_health` calls for `express` answer, with download counts from api.npmjs.org. The sandboxed run spawned `oam --permission --allow-net=registry.npmjs.org:443,api.npmjs.org:443,replicate.npmjs.com:443 --allow-env=NPM_TOKEN,NPM_REGISTRY,NPM_REQUEST_TIMEOUT_MS,NPM_RETRY_BACKOFF_MS,DEBUG run .../dist/index.js`, and the `oam run` host served in its own process with no second oam. An oam from 0.20.2 to 0.21.x found by the launcher is now passed over: under the default `NPMJS_MCP_RUNTIME=auto` it falls back to Node, and under `NPMJS_MCP_RUNTIME=oam` it exits with an error, naming the version it found and the floor. Run `oam self-update`.
 - **The Yaw MCP floor moves from 1.1.13 to 1.1.18** (`YAW_MCP_MIN`, and the README's "Tested with Yaw MCP 1.1.18 or newer"). Yaw MCP 1.1.18 still grades with `@yawlabs/mcp-compliance ^0.20.4`, so that range is unchanged.
@@ -583,7 +585,8 @@ _Closes #1._
 - Initial release — 22 tools for npm registry intelligence (read-side).
 - Tool definition tests.
 
-[Unreleased]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.4...HEAD
+[Unreleased]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.5...HEAD
+[0.17.5]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.4...v0.17.5
 [0.17.4]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.3...v0.17.4
 [0.17.3]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.2...v0.17.3
 [0.17.2]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.1...v0.17.2

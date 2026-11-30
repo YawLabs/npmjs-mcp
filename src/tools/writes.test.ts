@@ -449,7 +449,7 @@ describe("npm_deprecate", () => {
 
   it("returns 400 naming '(none)' when the packument has no versions object", async () => {
     const noVersions = samplePackument();
-    // biome-ignore lint/performance/noDelete: removing the key models a packument with no versions object
+    // removing the key models a packument with no versions object
     delete (noVersions as Record<string, unknown>).versions;
     mockFetchSequence([{ status: 200, body: noVersions }]);
     const tool = findTool(writeTools, "npm_deprecate");
@@ -554,7 +554,7 @@ describe("npm_deprecate", () => {
     // execution reaches the _rev guard) but no _rev field. Only the GET fires;
     // the PUT write-step is never reached.
     const noRev = samplePackument();
-    // biome-ignore lint/performance/noDelete: removing the key models the registry omitting _rev
+    // removing the key models the registry omitting _rev
     delete (noRev as Record<string, unknown>)._rev;
     mockFetchSequence([{ status: 200, body: noRev }]);
     const tool = findTool(writeTools, "npm_deprecate");
@@ -1089,7 +1089,7 @@ describe("npm_unpublish_package", () => {
   // ─── GAP 2: missing-_rev guard returns 500 when the packument lacks _rev ───
   it("returns 500 when the fetched packument lacks _rev (missing-rev guard)", async () => {
     const noRev = samplePackument();
-    // biome-ignore lint/performance/noDelete: removing the key models the registry omitting _rev
+    // removing the key models the registry omitting _rev
     delete (noRev as Record<string, unknown>)._rev;
     mockFetchSequence([{ status: 200, body: noRev }]);
     const tool = findTool(writeTools, "npm_unpublish_package");
@@ -1626,7 +1626,7 @@ describe("npm_owner_add", () => {
     // fetch comes back without _rev -- execution reaches the _rev guard before
     // the PUT write-step.
     const noRev = samplePackument();
-    // biome-ignore lint/performance/noDelete: removing the key models the registry omitting _rev
+    // removing the key models the registry omitting _rev
     delete (noRev as Record<string, unknown>)._rev;
     mockFetchSequence([
       { status: 200, body: { name: "bob", email: "bob@test.com" } }, // user resolve

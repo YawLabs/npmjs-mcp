@@ -2825,6 +2825,7 @@ describe("Empty 2xx body degrades to an actionable 502, not a TypeError", () => 
     }) as typeof fetch;
   }
 
+  // biome-ignore lint/complexity/noBannedTypes: the same generic tool shape findTool() takes
   const CASES: Array<{ tools: readonly { name: string; handler: Function }[]; name: string; args: unknown }> = [
     { tools: packageTools, name: "npm_package", args: { name: "express" } },
     { tools: packageTools, name: "npm_version", args: { name: "express" } },

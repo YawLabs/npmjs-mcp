@@ -30,7 +30,7 @@ export const provenanceTools = [
       version: z.string().describe("Exact semver version (e.g. '1.0.0')"),
     }),
     handler: async (input: { name: string; version: string }) => {
-      if (!input.version || !input.version.trim()) {
+      if (!input.version?.trim()) {
         return { ok: false as const, status: 400, error: "version is required and must not be empty" };
       }
       // Both name and version must be URL-encoded. Versions with build metadata (e.g.

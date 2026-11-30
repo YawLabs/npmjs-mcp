@@ -238,6 +238,9 @@ These bypass the CLI/2FA friction that makes `npm deprecate` and friends fail lo
 - **npm_token_revoke** — Revoke an access token by key.
 
 ### Webhooks (5, requires NPM_TOKEN)
+
+registry.npmjs.org [retired the hooks API in July 2024](https://github.blog/changelog/2024-07-16-sunset-notice-npm-hooks-api-endpoints) and answers every call with `410 Gone`. These tools work only against an `NPM_REGISTRY` that still implements `/-/npm/v1/hooks`.
+
 - **npm_hook_add** — Register a webhook on a package, scope, or user.
 - **npm_hook_list** — List webhooks (optional package filter).
 - **npm_hook_get** — Fetch a single webhook.

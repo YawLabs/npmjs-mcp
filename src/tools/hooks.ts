@@ -81,13 +81,24 @@ function stripSecrets<T>(data: T): T {
   return data;
 }
 
+/**
+ * registry.npmjs.org sunset the hooks API on 2024-07-16 and answers every
+ * /-/npm/v1/hooks call with 410 Gone ("Registry webhooks are no longer
+ * supported", re-checked 2026-11-29). The tools stay for an NPM_REGISTRY that
+ * still implements it; each description says so, so an agent does not reach
+ * for them against the public registry.
+ */
+const HOOKS_SUNSET_NOTE =
+  " Note: registry.npmjs.org retired the hooks API in July 2024 and answers 410 Gone; this works only against an NPM_REGISTRY that still implements /-/npm/v1/hooks.";
+
 export const hookTools = [
   {
     name: "npm_hook_add",
     description:
       "Create a registry webhook. Target is 'pkg' or '@scope/pkg' for a package, '@scope' for a scope, " +
       "or '~user' for a user's packages. Endpoint is the HTTPS URL to POST events to; " +
-      "secret is used to HMAC-sign payloads. The secret is never echoed back in tool responses.",
+      "secret is used to HMAC-sign payloads. The secret is never echoed back in tool responses." +
+      HOOKS_SUNSET_NOTE,
     annotations: {
       // Additive: registers a new hook, modifies no existing one.
       title: "Add webhook",
@@ -129,7 +140,7 @@ export const hookTools = [
 
   {
     name: "npm_hook_list",
-    description: "List webhooks. Optionally filter by package name. Secrets are redacted from responses.",
+    description: `List webhooks. Optionally filter by package name. Secrets are redacted from responses.${HOOKS_SUNSET_NOTE}`,
     annotations: {
       title: "List webhooks",
       readOnlyHint: true,
@@ -171,7 +182,7 @@ export const hookTools = [
 
   {
     name: "npm_hook_get",
-    description: "Get a single webhook by its ID. The stored secret is redacted from the response.",
+    description: `Get a single webhook by its ID. The stored secret is redacted from the response.${HOOKS_SUNSET_NOTE}`,
     annotations: {
       title: "Get webhook",
       readOnlyHint: true,
@@ -198,7 +209,8 @@ export const hookTools = [
     description:
       "Replace a webhook's endpoint AND signing secret. Both are required: the registry PUT overwrites the " +
       "hook config, so this call always rotates the secret to whatever you pass — supply the current secret " +
-      "if you only mean to change the endpoint. The returned hook object has the secret redacted.",
+      "if you only mean to change the endpoint. The returned hook object has the secret redacted." +
+      HOOKS_SUNSET_NOTE,
     annotations: {
       title: "Update webhook",
       readOnlyHint: false,
@@ -231,7 +243,7 @@ export const hookTools = [
 
   {
     name: "npm_hook_remove",
-    description: "Delete a webhook by ID.",
+    description: `Delete a webhook by ID.${HOOKS_SUNSET_NOTE}`,
     annotations: {
       title: "Remove webhook",
       readOnlyHint: false,

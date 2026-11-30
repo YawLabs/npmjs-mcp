@@ -57,6 +57,22 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 
+describe("hook tool descriptions", () => {
+  it("every hook tool says registry.npmjs.org answers 410 Gone", () => {
+    // registry.npmjs.org sunset /-/npm/v1/hooks on 2024-07-16; re-checked
+    // 2026-11-29, it answers 410 "Registry webhooks are no longer supported".
+    assert.equal(hookTools.length, 5);
+    for (const tool of hookTools) {
+      assert.match(
+        tool.description,
+        /registry\.npmjs\.org retired the hooks API in July 2024 and answers 410 Gone/,
+        tool.name,
+      );
+      assert.match(tool.description, /NPM_REGISTRY that still implements \/-\/npm\/v1\/hooks/, tool.name);
+    }
+  });
+});
+
 describe("hook endpoint schema", () => {
   it("npm_hook_add rejects http:// endpoints at the schema layer", () => {
     const tool = hookTools.find((t) => t.name === "npm_hook_add");

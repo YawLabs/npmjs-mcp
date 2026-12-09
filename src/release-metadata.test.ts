@@ -133,8 +133,8 @@ describe("release.sh MCP Registry calls", () => {
   // token: mcp_login_fail says so, where a bare fail would blame the token.
   it("fails a first login through mcp_login_fail", () => {
     assert.match(releaseSh, /^mcp_login_fail\(\) \{$/m);
-    assert.match(releaseSh, /mcp_login_fail "mcp-publisher (OIDC )?login failed/);
-    assert.doesNotMatch(releaseSh, /\bfail "mcp-publisher (OIDC )?login failed/);
+    assert.match(releaseSh, /mcp_login_fail "mcp-publisher login failed/);
+    assert.doesNotMatch(releaseSh, /\bfail "mcp-publisher login failed/);
     // The registry decides the namespace grant at login but refuses only at
     // publish, so a login failure that names a token scope blames something
     // that cannot cause it.
@@ -204,6 +204,17 @@ describe("release.sh MCP Registry calls", () => {
       assert.equal(r.status, 0, `${label}: ${r.stderr}`);
       assert.equal(r.stdout.trim(), want ? "yes" : "no", label);
     }
+  });
+});
+
+describe("release.sh has no CI release path", () => {
+  const releaseSh = readFileSync(resolve(repoRoot, "release.sh"), "utf-8");
+
+  // The workstation is the only publisher. A CI mode, a release.yml hand-off
+  // or an OIDC/provenance branch is dead code that could only mislead.
+  it("carries no CI mode, release.yml hand-off or OIDC path", () => {
+    assert.doesNotMatch(releaseSh, /\bIS_CI\b|GITHUB_REF_NAME|release\.yml|gh run (list|watch)|--provenance|OIDC/);
+    assert.doesNotMatch(releaseSh, /github actions/i);
   });
 });
 

@@ -254,7 +254,7 @@ registry.npmjs.org [retired the hooks API in July 2024](https://github.blog/chan
 | Read (search/view/stats) | These MCP tools, no auth | Fast, zero friction |
 | Deprecate / dist-tag / unpublish | `npm_deprecate`, `npm_dist_tag_*`, etc. | HTTP API, no CLI 2FA friction with a 2FA-bypass token |
 | Owner / access / team / org / token changes | `npm_owner_*`, `npm_access_set*`, `npm_team_*`, `npm_org_member_*`, `npm_token_revoke` | Since 2026-07-31 these need an interactive 2FA challenge; on 401/403 the error names the `npm` command a human runs |
-| Publish | `bash release.sh X.Y.Z` from the workstation | This repo has no CI release workflow (removed in b2c256c). Note: workstation publishes carry no sigstore provenance — `--provenance` needs CI OIDC. |
+| Publish | `bash release.sh X.Y.Z` from the workstation | `release.sh` is the only release path: it publishes npm, the GitHub release and the MCP Registry entry from the workstation. |
 | Unpublish | `npm_unpublish_version` (with `confirm: true`) | Safer than CLI; irreversible within 72h |
 | CLI fallback | The `npm` command named in the error, run by a human who can answer the one-time-password prompt | On a 401/403 from a change that needs interactive 2FA, or a 422 whose message names it |
 

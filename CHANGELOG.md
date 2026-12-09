@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `release.sh` pins mcp-publisher to 1.8.23 instead of downloading "latest", and checks the tarball against that release's official SHA-256 for the platform before unpacking it. An unknown os/arch, or a hash mismatch, stops the release unless `MCP_PUBLISHER` names a binary to use. The cache path names the version and os/arch (`~/.local/bin/mcp-publisher-v1.8.23-<os>_<arch>`) with a `.sha256` sidecar, so an older or wrong-arch binary is never reused, and x64 Git Bash on ARM64 Windows now gets the arm64 build. Release tooling only.
+- `release.sh` pre-flight accepts `MCP_REGISTRY_TOKEN` only when the whole value is `ghp_` followed by letters and digits. A bare `ghp_`, or a token carrying a trailing CR from a CRLF `~/.bash_profile`, used to pass pre-flight and then fail the MCP Registry login after npm and the GitHub release had shipped. Release tooling only.
 
 ## [0.17.5] -- 2026-11-29
 

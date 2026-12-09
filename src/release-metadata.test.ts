@@ -29,10 +29,18 @@ const bashWorks = (() => {
 })();
 const noBash = bashWorks ? false : "no working bash on PATH";
 
-// Runs `script` in bash with `args` as $1..$n -- passed as argv, never spliced
-// into the script, so a token with a CR or a quote reaches bash byte for byte.
-function runBash(script: string, args: string[] = [], cwd?: string) {
-  return spawnSync("bash", ["-c", script, "bash", ...args], { cwd, encoding: "utf8", timeout: 60_000 });
+// Runs `script` in bash with `args` as $1..$n and `env` added to the
+// environment. A value that must arrive byte for byte -- a token with a
+// trailing CR -- goes through `env`: MSYS bash on Windows parses its own
+// command line and drops a trailing CR from an argument, and an environment
+// variable keeps it.
+function runBash(script: string, args: string[] = [], env: Record<string, string> = {}, cwd?: string) {
+  return spawnSync("bash", ["-c", script, "bash", ...args], {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, ...env },
+    timeout: 60_000,
+  });
 }
 
 function readJson(rel: string): Record<string, unknown> {
@@ -160,7 +168,7 @@ describe("release.sh MCP Registry calls", () => {
     assert.ok(releaseSh.indexOf("resolve_registry_auth() {") < preflight, "called before it is defined");
     assert.ok(preflight < releaseSh.indexOf('step 1 "Lint"'), "resolved after step 1");
     assert.match(releaseSh, /if ! registry_token_accepted "\$MCP_REGISTRY_LOGIN_TOKEN"; then/);
-    assert.match(releaseSh, /^ {4}ghp_\*\) return 0 ;;$/m);
+    assert.match(releaseSh, /^ {2}\[\[ "\$1" =~ \^ghp_\[A-Za-z0-9\]\+\$ \]\]$/m);
     // Re-resolved at step 7 (house rule: re-read at each step boundary).
     const step7 = releaseSh.indexOf('step 7 "Publish to MCP Registry"');
     assert.ok(releaseSh.indexOf("\n  resolve_registry_auth\n", step7) > step7, "step 7 does not re-resolve");
@@ -172,6 +180,30 @@ describe("release.sh MCP Registry calls", () => {
     const logins = [...releaseSh.matchAll(/"\$MP" login github[^\n]*/g)].map((m) => m[0]);
     assert.equal(logins.length, 2);
     for (const login of logins) assert.match(login, /login github -token "\$MCP_REGISTRY_LOGIN_TOKEN"/);
+  });
+
+  // The old ghp_* glob accepted a bare "ghp_" and a token with a trailing CR
+  // (an export line in a CRLF ~/.bash_profile): both passed pre-flight and
+  // then failed at login, after npm and the GitHub release had shipped.
+  it("registry_token_accepted takes a whole classic PAT and nothing else", { skip: noBash }, () => {
+    const fn = bashFunction(releaseSh, "registry_token_accepted");
+    const pat = `ghp_${"A1b2C3d4E5".repeat(4).slice(0, 36)}`;
+    const cases: [string, string, boolean][] = [
+      ["a real-shaped classic PAT", pat, true],
+      ["a bare ghp_", "ghp_", false],
+      ["a classic PAT with a trailing CR", `${pat}\r`, false],
+      ["a classic PAT with a trailing space", `${pat} `, false],
+      ["a gho_ OAuth token", `gho_${pat.slice(4)}`, false],
+      ["a fine-grained github_pat_ token", `github_pat_${pat.slice(4)}`, false],
+      ["an empty value", "", false],
+    ];
+    for (const [label, token, want] of cases) {
+      const r = runBash(`${fn}\nif registry_token_accepted "$TOKEN"; then echo yes; else echo no; fi`, [], {
+        TOKEN: token,
+      });
+      assert.equal(r.status, 0, `${label}: ${r.stderr}`);
+      assert.equal(r.stdout.trim(), want ? "yes" : "no", label);
+    }
   });
 });
 

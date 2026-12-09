@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -8,6 +9,31 @@ import { fileURLToPath } from "node:url";
 // file lives one level below the repo root in both layouts -- src/ under vitest,
 // dist/ for the compiled node:test run -- so the same hop reaches the root.
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+// The source of one top-level function in release.sh, from its `name() {`
+// line to the closing `}` at column 0, so a test can run that function alone
+// in bash without running the release itself.
+function bashFunction(script: string, name: string): string {
+  const start = script.indexOf(`\n${name}() {\n`);
+  assert.ok(start >= 0, `release.sh: no top-level ${name}() found`);
+  const end = script.indexOf("\n}\n", start + 1);
+  assert.ok(end > start, `release.sh: ${name}() has no closing brace at column 0`);
+  return script.slice(start + 1, end + 2);
+}
+
+// Behavioural tests run release.sh's functions in bash. On Windows that is
+// Git Bash when it is first on PATH; with no working bash they are skipped.
+const bashWorks = (() => {
+  const r = spawnSync("bash", ["-c", "echo ok"], { encoding: "utf8", timeout: 30_000 });
+  return r.status === 0 && r.stdout.trim() === "ok";
+})();
+const noBash = bashWorks ? false : "no working bash on PATH";
+
+// Runs `script` in bash with `args` as $1..$n -- passed as argv, never spliced
+// into the script, so a token with a CR or a quote reaches bash byte for byte.
+function runBash(script: string, args: string[] = [], cwd?: string) {
+  return spawnSync("bash", ["-c", script, "bash", ...args], { cwd, encoding: "utf8", timeout: 60_000 });
+}
 
 function readJson(rel: string): Record<string, unknown> {
   return JSON.parse(readFileSync(resolve(repoRoot, rel), "utf-8")) as Record<string, unknown>;
@@ -146,5 +172,89 @@ describe("release.sh MCP Registry calls", () => {
     const logins = [...releaseSh.matchAll(/"\$MP" login github[^\n]*/g)].map((m) => m[0]);
     assert.equal(logins.length, 2);
     for (const login of logins) assert.match(login, /login github -token "\$MCP_REGISTRY_LOGIN_TOKEN"/);
+  });
+});
+
+describe("release.sh mcp-publisher pin", () => {
+  const releaseSh = readFileSync(resolve(repoRoot, "release.sh"), "utf-8");
+
+  // The binary used to be "latest", downloaded unverified to an unversioned
+  // path and reused forever after: whatever upstream shipped, or whatever an
+  // older run had left there, published the release.
+  it("pins mcp-publisher 1.8.23 with the official SHA-256 of every platform's tarball", () => {
+    assert.match(releaseSh, /^ {2}MCP_PUBLISHER_VERSION=1\.8\.23$/m);
+    const hashes: Record<string, string> = {
+      darwin_amd64: "6f322f40c026617fa52d12fc759a180cb39a1b5faa4f6952d214985cb5dbb734",
+      darwin_arm64: "8de65360d7f6334132f71418459eed525932f57f664bfaf1b9923b9df35c3a00",
+      linux_amd64: "d338561760933e87af6dfce4673b0b9e76d2bb7b954f8d090a9285a77a2d449c",
+      linux_arm64: "e51a5525015dafba9ec38a5a2efc624b9a224c0a5f6263332656b6e7ed53edf8",
+      windows_amd64: "69addf31645af2fb8f2ca488efb5176237441f4b18e36f4fd55f9520a8980bcc",
+      windows_arm64: "fb9ca557dcdcf13936b50f1ad06049c728d26c0682d99ce1ffc186bdcb2bbdd6",
+    };
+    const pinned = [...releaseSh.matchAll(/^ {4}([a-z]+_(?:amd64|arm64))\) +MP_SHA256=([0-9a-f]+) ;;$/gm)];
+    assert.deepEqual(Object.fromEntries(pinned.map((m) => [m[1], m[2]])), hashes);
+    // Fail closed: an os/arch with no pinned hash stops unless MCP_PUBLISHER is set.
+    assert.match(releaseSh, /^ {4}\*\) MP_SHA256="" ;;$/m);
+    assert.match(releaseSh, /\[ -n "\$MP_SHA256" \] \|\| fail "No pinned mcp-publisher checksum for /);
+    // The tarball is checked against the pin before it is unpacked, and a
+    // mismatch stops the release.
+    const check = releaseSh.indexOf('if [ "$MP_GOT_SHA" != "$MP_SHA256" ]; then');
+    assert.ok(check >= 0, "no tarball hash check");
+    assert.ok(check < releaseSh.indexOf('tar xzf "$MP_TMP/mp.tar.gz"'), "unpacked before the hash check");
+    assert.match(releaseSh, /fail "mcp-publisher v\$\{MCP_PUBLISHER_VERSION\} tarball SHA-256 is/);
+    assert.match(
+      releaseSh,
+      /releases\/download\/v\$\{MCP_PUBLISHER_VERSION\}\/mcp-publisher_\$\{OS\}_\$\{ARCH\}\.tar\.gz/,
+    );
+    assert.doesNotMatch(releaseSh, /releases\/latest\/download/);
+    // Cached or fresh, the binary must report the pinned version.
+    assert.match(releaseSh, /\*"mcp-publisher \$\{MCP_PUBLISHER_VERSION\} "\*\) ;;/);
+  });
+
+  it("reuses a cached mcp-publisher only with a sidecar naming the pinned hash, at an os/arch path", () => {
+    // An unversioned, arch-less cache path kept an older or wrong-arch build in use.
+    assert.match(
+      releaseSh,
+      /MP="\$HOME\/\.local\/bin\/mcp-publisher-v\$\{MCP_PUBLISHER_VERSION\}-\$\{OS\}_\$\{ARCH\}"/,
+    );
+    assert.doesNotMatch(releaseSh, /\$HOME\/\.local\/bin\/mcp-publisher\}/);
+    assert.match(releaseSh, /MP_SIDECAR="\$\{MP\}\.sha256"/);
+    assert.match(releaseSh, /\[ "\$\(sed -n 's\/\^tarball=\/\/p' "\$MP_SIDECAR"\)" = "\$MP_SHA256" \]/);
+    assert.match(releaseSh, /\[ "\$\(sed -n 's\/\^binary=\/\/p' "\$MP_SIDECAR"\)" = "\$\(mp_sha256 "\$MP"\)" \]/);
+    assert.match(
+      releaseSh,
+      /printf 'tarball=%s\\nbinary=%s\\n' "\$MP_SHA256" "\$\(mp_sha256 "\$MP"\)" > "\$MP_SIDECAR"/,
+    );
+    assert.ok(
+      releaseSh.indexOf('if [ "$MP_GOT_SHA" != "$MP_SHA256" ]; then') < releaseSh.indexOf('> "$MP_SIDECAR"'),
+      "the sidecar is written before the hash check",
+    );
+    // Windows arch comes from the environment: x64 Git Bash on ARM64 says x86_64.
+    assert.doesNotMatch(releaseSh, /ARCH=\$\(uname -m/);
+    assert.match(
+      releaseSh,
+      /ARCH=\$\(mcp_publisher_arch "\$OS" "\$\(uname -m\)" "\$\{PROCESSOR_ARCHITEW6432:-\}" "\$\{PROCESSOR_ARCHITECTURE:-\}" "\$\{PROCESSOR_IDENTIFIER:-\}"\)/,
+    );
+  });
+
+  it("mcp_publisher_arch picks the asset arch, ARM64 Windows under x64 emulation included", { skip: noBash }, () => {
+    const fn = bashFunction(releaseSh, "mcp_publisher_arch");
+    const cases: [string, string[], string][] = [
+      // x64 Git Bash on ARM64 Windows: uname -m and PROCESSOR_ARCHITECTURE both
+      // say x64; only PROCESSOR_IDENTIFIER names the ARM CPU.
+      ["x64 Git Bash on ARM64", ["windows", "x86_64", "", "AMD64", "ARMv8 (64-bit) Family 8 Model 1"], "arm64"],
+      ["native ARM64 Windows", ["windows", "x86_64", "", "ARM64", "ARMv8 (64-bit)"], "arm64"],
+      ["WOW64 on ARM64", ["windows", "i686", "ARM64", "x86", "ARMv8 (64-bit)"], "arm64"],
+      ["x64 Windows", ["windows", "x86_64", "", "AMD64", "Intel64 Family 6 Model 154"], "amd64"],
+      ["linux aarch64", ["linux", "aarch64", "", "", ""], "arm64"],
+      ["linux x86_64", ["linux", "x86_64", "", "", ""], "amd64"],
+      ["darwin arm64", ["darwin", "arm64", "", "", ""], "arm64"],
+      ["darwin x86_64", ["darwin", "x86_64", "", "", ""], "amd64"],
+    ];
+    for (const [label, args, want] of cases) {
+      const r = runBash(`${fn}\nmcp_publisher_arch "$@"`, args);
+      assert.equal(r.status, 0, `${label}: ${r.stderr}`);
+      assert.equal(r.stdout.trim(), want, label);
+    }
   });
 });

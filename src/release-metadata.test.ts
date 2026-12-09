@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -215,6 +216,97 @@ describe("release.sh has no CI release path", () => {
   it("carries no CI mode, release.yml hand-off or OIDC path", () => {
     assert.doesNotMatch(releaseSh, /\bIS_CI\b|GITHUB_REF_NAME|release\.yml|gh run (list|watch)|--provenance|OIDC/);
     assert.doesNotMatch(releaseSh, /github actions/i);
+  });
+});
+
+describe("release.sh resume after the push", () => {
+  const releaseSh = readFileSync(resolve(repoRoot, "release.sh"), "utf-8");
+
+  // A resume whose tag was already pushed: origin/main moving past the release
+  // commit used to make the push a refused non-fast-forward, and pulling moved
+  // HEAD off the tag, so the resume could not run at all.
+  it("needs only origin/main to contain HEAD once the tag is on origin at HEAD, and skips the push", () => {
+    const fn = releaseSh.slice(releaseSh.indexOf("assert_up_to_date_with_origin() {"));
+    const body = fn.slice(0, fn.indexOf("\n}\n"));
+    assert.match(
+      body,
+      /if release_tag_pushed_at_head; then\n {4}if ! git merge-base --is-ancestor HEAD origin\/main; then/,
+    );
+    assert.ok(
+      body.indexOf("release_tag_pushed_at_head") < body.indexOf("git merge-base --is-ancestor origin/main HEAD"),
+    );
+    // Run in pre-flight, before anything ships.
+    const call = releaseSh.indexOf("\nassert_up_to_date_with_origin\n");
+    assert.ok(call > releaseSh.indexOf("assert_up_to_date_with_origin() {"), "not called after its definition");
+    assert.ok(call < releaseSh.indexOf('step 1 "Lint"'), "checked after step 1");
+    assert.match(releaseSh, /git ls-remote --tags origin "refs\/tags\/v\$\{VERSION\}"/);
+    assert.match(
+      releaseSh,
+      /if release_tag_pushed_at_head && git merge-base --is-ancestor HEAD origin\/main; then\n {2}info "[^"]*nothing to push"\nelse\n {2}git push origin main --follow-tags\n/,
+    );
+  });
+
+  it("release_tag_pushed_at_head and assert_up_to_date_with_origin, run against a real origin", {
+    skip: noBash,
+  }, () => {
+    const fns = [
+      bashFunction(releaseSh, "release_tag_pushed_at_head"),
+      bashFunction(releaseSh, "assert_up_to_date_with_origin"),
+    ].join("\n");
+    const dir = mkdtempSync(resolve(tmpdir(), "npmjs-mcp-resume-"));
+    try {
+      const git = (cwd: string, script: string) => {
+        const r = runBash(
+          `set -e\ngit config user.name t; git config user.email t@example.com\ngit config commit.gpgsign false; git config tag.gpgsign false\n${script}`,
+          [],
+          {},
+          resolve(dir, cwd),
+        );
+        assert.equal(r.status, 0, `${script}\n${r.stderr}`);
+      };
+      const setup = runBash(
+        "set -e; git init -q --bare -b main origin.git; git clone -q origin.git work; git clone -q origin.git other",
+        [],
+        {},
+        dir,
+      );
+      assert.equal(setup.status, 0, setup.stderr);
+      // Ask release.sh's functions, with VERSION=1.2.3 and a fail() that reports.
+      const ask = (check: string) =>
+        runBash(
+          `fail() { echo "FAIL: $1"; exit 1; }\n${fns}\n${check}`,
+          [],
+          { VERSION: "1.2.3" },
+          resolve(dir, "work"),
+        );
+      const tagged = () => ask("if release_tag_pushed_at_head; then echo yes; else echo no; fi").stdout.trim();
+      const upToDate = () => {
+        const r = ask("assert_up_to_date_with_origin && echo ok");
+        return r.stdout.trim();
+      };
+
+      git("work", "git commit -q --allow-empty -m one; git push -q origin main");
+      git("work", "git commit -q --allow-empty -m v1.2.3; git tag -a v1.2.3 -m v1.2.3");
+      assert.equal(tagged(), "no", "a tag only local is not pushed");
+      git("work", "git push -q origin main --follow-tags");
+      assert.equal(tagged(), "yes", "the tag on origin at HEAD");
+      assert.equal(upToDate(), "ok");
+
+      // origin/main moves on past the release commit: the resume still passes.
+      git("other", "git pull -q origin main; git commit -q --allow-empty -m later; git push -q origin main");
+      assert.equal(upToDate(), "ok", "a resume after the push must not require HEAD to contain origin/main");
+
+      // Without the pushed tag at HEAD, HEAD must contain origin/main.
+      git("work", "git commit -q --allow-empty -m next");
+      assert.equal(tagged(), "no", "HEAD moved off the tag");
+      assert.match(upToDate(), /^FAIL: HEAD does not contain origin\/main/);
+
+      // A tag on origin that is a different tag object is not this one.
+      git("work", "git reset -q --hard v1.2.3; git tag -d v1.2.3 >/dev/null; git tag -a v1.2.3 -m again");
+      assert.equal(tagged(), "no", "origin holds a different v1.2.3 tag object");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

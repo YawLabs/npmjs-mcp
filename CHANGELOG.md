@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.6] -- 2026-12-16
+
 ### Changed
 - **The oam floor moves from 0.22.0 to 0.25.0, so the `npmjs-mcp` launcher no longer runs the server on oam 0.22.0 through 0.24.x.** 0.25.0 is the latest oam release (`OAM_MIN` moves to `[0,25,0]`, and the README's Runtime section and env-var rows and the launcher tests follow). An oam from 0.22.0 to 0.24.x found by the launcher is now passed over: under `NPMJS_MCP_RUNTIME=auto` it falls back to Node, and under `NPMJS_MCP_RUNTIME=oam` it exits with an error, naming the version it found and the floor. Run `oam self-update`. oam 0.25.0 is a package-manager release: its changes sit in the `oam add` / `install` / `update` / `remove` commands, the lockfile, the registry client and the `.npmrc` handling, and `oam run`, `oam compile`, `oam check`, the `--permission` node-flag tables and `oam self-update` are unchanged, so nothing on the launcher's path needed a workaround or comment update. `scripts/oam-release-keys/` already matches oam's `release-keys/` at v0.25.0 byte-for-byte, so it is untouched. Release tooling, launcher floor and docs only.
 - **The Yaw MCP floor moves from 1.1.18 to 1.2.10** (`YAW_MCP_MIN`, and the README's "Tested with Yaw MCP 1.2.10 or newer"). Yaw MCP 1.2.10 pins `@yawlabs/mcp-compliance` `0.21.5` exactly, so `YAW_MCP_COMPLIANCE_RANGE` moves from `^0.20.4` to `0.21.5`; this repo still has no `@yawlabs/mcp-compliance` devDependency, so nothing is installed. The grader changes from 0.20.4 to 0.21.5 (a vendored 2026-07-28 schema description refresh, `isError: true` accepted or recommended for invalid tool arguments, an empty `text: ""` content field accepted as content) need no change here: all 64 tools already carry `annotations` with a boolean `readOnlyHint` and `destructiveHint` (42 read-only, 22 writes, 18 of them `destructiveHint: true`, the four additive writes `npm_owner_add`, `npm_team_create`, `npm_team_member_add` and `npm_hook_add` `destructiveHint: false`), and tool failures already return `isError: true`. Yaw MCP 1.2.8's `readOnly: true` policy refuses any tool whose `readOnlyHint` is not exactly `true`, and `confirmDestructive` prompts tools with `destructiveHint: true`; no tool here is missing either hint. Release tooling and docs only.
@@ -594,7 +596,8 @@ _Closes #1._
 - Initial release — 22 tools for npm registry intelligence (read-side).
 - Tool definition tests.
 
-[Unreleased]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.5...HEAD
+[Unreleased]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.6...HEAD
+[0.17.6]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.5...v0.17.6
 [0.17.5]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.4...v0.17.5
 [0.17.4]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.3...v0.17.4
 [0.17.3]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.2...v0.17.3

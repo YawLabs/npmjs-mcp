@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.7] -- 2026-12-21
+
 ### Changed
 - **The oam floor moves from 0.25.0 to 0.27.0, so the `npmjs-mcp` launcher no longer runs the server on oam 0.25.0 or 0.26.x.** 0.27.0 is the latest oam release (`OAM_MIN` moves to `[0,27,0]`, and the README's Runtime section and env-var rows and the launcher tests follow). An oam below 0.27.0 found by the launcher is now passed over: under `NPMJS_MCP_RUNTIME=auto` it falls back to Node, and under `NPMJS_MCP_RUNTIME=oam` it exits with an error, naming the version it found and the floor. Run `oam self-update`. What 0.27.0 changes is outside this launcher's path: per-invocation lifecycle-script trust for `oam install` (`--allow-scripts`, `OAM_TRUST_FILE`, `--strict-scripts`), new hostable node flags (`--enable-source-maps`, `--process-timeout`, `--pending-deprecation`), `process.execArgv` in argv order, `child.unref()`/`ref()`, POSIX `detached: true` starting a new session, `windowsVerbatimArguments` honored on non-shell Windows spawns, a capped bytecode cache, and cheaper `Hash#update` / `new URL()` / resolver lookups. `oam run`, `oam compile`, `oam check` and the `--permission` flag tables this launcher's sandbox grants ride on are unchanged. Verified on the installed oam 0.27.0 (aarch64-pc-windows-msvc): `oam run dist/index.js` completed the MCP handshake listing the same tools as on Node, and `oam check` wrote nothing into the working directory. `scripts/oam-release-keys/` already matches oam's `release-keys/` at v0.27.0 byte-for-byte, so it is untouched. Launcher floor, docs and tests only.
 - **The Yaw MCP floor moves from 1.2.10 to 1.2.11** (`YAW_MCP_MIN`, and the README's "Tested with Yaw MCP 1.2.11 or newer"). Yaw MCP 1.2.11 still pins `@yawlabs/mcp-compliance` `0.21.5` exactly, so `YAW_MCP_COMPLIANCE_RANGE` is unchanged; this repo still has no `@yawlabs/mcp-compliance` devDependency. 1.2.11's changes are the gateway's own oam launch surface (its oam floor moves to 0.27.0, `--pending-deprecation` and `--process-timeout` join the hostable node flags, the Windows `npx` verbatim rewrite is gated on the host oam version): nothing server-side changes. All 64 tools carry `annotations` with a boolean `readOnlyHint` and `destructiveHint` and tool failures return `isError: true`, as recorded for 1.2.10. Docs and floor tooling only.
@@ -601,7 +603,8 @@ _Closes #1._
 - Initial release — 22 tools for npm registry intelligence (read-side).
 - Tool definition tests.
 
-[Unreleased]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.6...HEAD
+[Unreleased]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.7...HEAD
+[0.17.7]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.6...v0.17.7
 [0.17.6]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.5...v0.17.6
 [0.17.5]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.4...v0.17.5
 [0.17.4]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.3...v0.17.4

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.8] -- 2026-12-21
+
 ### Changed
 - **The oam floor moves from 0.27.0 to 0.28.0, so the `npmjs-mcp` launcher no longer runs the server on oam 0.27.0.** 0.28.0 is the latest oam release (`OAM_MIN` moves to `[0,28,0]`, and the README's Runtime section and env-var rows and the launcher tests follow). An oam below 0.28.0 found by the launcher is now passed over: under `NPMJS_MCP_RUNTIME=auto` it falls back to Node, and under `NPMJS_MCP_RUNTIME=oam` it exits with an error, naming the version it found and the floor. Run `oam self-update`. 0.28.0 is a runtime-fix and package-manager release: `process.execArgv` includes the eval flag and its source token, `process._eval` carries the eval source, and `child_process.fork()` strips the inherited eval pair; `Hash#update` on a detached or out-of-bounds view hashes empty; `child_process` reads `windowsVerbatimArguments` once; a writing `fs.open`/`fs.openSync` drops the resolver's layout memos; the code-cache sweep keeps the newest-written blob even over the cap and removes the cap-evicted `.seedrej` tombstone; the HTTP pool's idle reaper checks live origins in O(1) (a `HashSet` instead of a `Vec` scan per proven origin -- the proven-origin `FRESH_GATE` rework landed in 0.27.0, not here); `oam update` skips a missing optional peer and no longer fails on platform packages; `oam install` skips and prunes extraneous lockfile entries; an `OAM_TRUST_FILE` naming a missing file reports `OAM-PKG0007`; and `OAM_STRICT_SCRIPTS` no longer fails a completed `oam remove`. The hostable node-flag tables (`NODE_STYLE_FLAGS`, `SPACED_VALUE_FLAGS`) are byte-identical to 0.27.0. Nothing here uses any of those surfaces, so no code changed. Verified on the installed oam 0.28.0 (`oam --version` -> "oam 0.28.0"): a full MCP handshake through `oam run dist/index.js` lists all 64 tools. Launcher floor, docs and tests only.
 - **The Yaw MCP floor moves from 1.2.11 to 1.2.12** (`YAW_MCP_MIN`, and the README's "Tested with Yaw MCP 1.2.12 or newer"). Yaw MCP 1.2.12 still pins `@yawlabs/mcp-compliance` `0.21.5` exactly, so `YAW_MCP_COMPLIANCE_RANGE` is unchanged; this repo still has no `@yawlabs/mcp-compliance` devDependency. 1.2.12 is the `yaw-mcp logs --follow` rotation-gap fix plus its own oam floor move to 0.28.0: nothing in the server-repo contract changes. Docs and floor tooling only.
@@ -608,7 +610,8 @@ _Closes #1._
 - Initial release — 22 tools for npm registry intelligence (read-side).
 - Tool definition tests.
 
-[Unreleased]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.7...HEAD
+[Unreleased]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.8...HEAD
+[0.17.8]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.7...v0.17.8
 [0.17.7]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.6...v0.17.7
 [0.17.6]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.5...v0.17.6
 [0.17.5]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.4...v0.17.5

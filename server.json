@@ -9,12 +9,12 @@
     "id": "1205272208"
   },
   "websiteUrl": "https://yaw.sh/mcp-servers/npmjs-mcp/",
-  "version": "0.17.8",
+  "version": "0.17.9",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@yawlabs/npmjs-mcp",
-      "version": "0.17.8",
+      "version": "0.17.9",
       "transport": {
         "type": "stdio"
       }

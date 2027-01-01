@@ -397,7 +397,7 @@ export const analysisTools = [
       "The caller supplies the installed versions (from package.json / the lockfile); the server never reads files. " +
       "Each row echoes the caller's input as `requested` and compares `installed` (the resolved exact version when the input was a range). " +
       "A row with `error` has `behind: 'unknown'`, null `wanted` and null `advisories` (it was never audited). " +
-      "Issues one abbreviated packument fetch per package (10 in flight) plus up to two batched advisory POSTs (one when every installed version equals latest), capped at 60s.",
+      "Issues one abbreviated packument fetch per package (10 in flight) plus up to two batched advisory POSTs (one when every installed version equals latest), capped at 60s: a row queued past the cap comes back with `error: 'not checked (time budget expired)'` and the result carries `truncated: true`.",
     annotations: {
       title: "Check outdated packages",
       readOnlyHint: true,

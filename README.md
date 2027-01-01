@@ -185,7 +185,7 @@ Use the same JSON block shown above in any of these.
 ### Analysis (5)
 - **npm_compare** — Compare 2–5 packages side-by-side.
 - **npm_health** — Maintenance, downloads, security, deprecation summary.
-- **npm_outdated** — Compare installed versions against the registry: how far behind `latest` (major/minor/patch, numeric triple only), the newest version a caret range allows, deprecation, and advisories on the installed vs latest version. The caller supplies the installed versions; no file is read. Each row echoes the input as `requested` and compares `installed` (the resolved exact version when the input was a range). A row with `error` has `behind: 'unknown'` and null `wanted` / `advisories`.
+- **npm_outdated** — Compare installed versions against the registry: how far behind `latest` (major/minor/patch, numeric triple only), the newest version a caret range allows, deprecation, and advisories on the installed vs latest version. The caller supplies the installed versions; no file is read. Each row echoes the input as `requested` and compares `installed` (the resolved exact version when the input was a range). A row with `error` has `behind: 'unknown'` and null `wanted` / `advisories`. Capped at 60s: a row queued past the cap carries `error: 'not checked (time budget expired)'` and the result carries `truncated: true`.
 - **npm_maintainers** — Maintainers and publish history.
 - **npm_release_frequency** — Release cadence and gaps.
 

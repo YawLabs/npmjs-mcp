@@ -121,9 +121,12 @@ export const downloadTools = [
           } else {
             return translateError(res, { op: `downloads_bulk ${period}` });
           }
-        } else if (!res.data) {
+        } else if (!res.data || typeof res.data !== "object" || Array.isArray(res.data)) {
+          // No body, or a JSON body that is not a point object / name-keyed
+          // map (a string, a number, an array). Treating it as an empty map
+          // would report every name as "does not exist" with ok: true.
           return emptyBodyError({ op: `downloads_bulk ${period}` });
-        } else if (typeof res.data === "object") {
+        } else {
           const data = res.data as Record<string, unknown>;
           if (typeof data.package === "string" && typeof data.downloads === "number") {
             bulkData.set(data.package, data);
@@ -150,9 +153,15 @@ export const downloadTools = [
             }
             return downloadsGet<DownloadPoint>(`/downloads/point/${period}/${encPkg(name)}`).then((res) => {
               if (res.ok) {
+                // A point object carries numeric `downloads`; anything else
+                // (absent body or a non-object 2xx) is an unusable payload,
+                // not a value to hand back verbatim.
+                const point = res.data as Partial<DownloadPoint> | undefined;
                 scopedData.set(
                   name,
-                  res.data ?? { error: emptyBodyError({ pkg: name, op: `downloads ${period}` }).error },
+                  point && typeof point === "object" && typeof point.downloads === "number"
+                    ? point
+                    : { error: emptyBodyError({ pkg: name, op: `downloads ${period}` }).error },
                 );
                 return;
               }

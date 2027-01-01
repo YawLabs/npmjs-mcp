@@ -339,6 +339,25 @@ describe("Package handlers", () => {
     assert.match(result.data.oamNotes[0], /Native addon/);
   });
 
+  it("npm_version names a string bin after a non-scoped package and lists all three install phases in order", async () => {
+    mockFetch(200, {
+      name: "foo",
+      version: "1.0.0",
+      bin: "cli.js",
+      scripts: { postinstall: "echo p", preinstall: "echo pre", install: "echo i", test: "x" },
+      dist: { shasum: "abc", tarball: "https://registry.npmjs.org/foo/-/foo-1.0.0.tgz" },
+    });
+    const tool = findTool(packageTools, "npm_version");
+    const result = (await tool.handler({ name: "foo" })) as {
+      ok: boolean;
+      data: { bin: string[]; installScripts: string[]; oamNotes: string[] };
+    };
+    assert.deepEqual(result.data.bin, ["foo"]);
+    assert.deepEqual(result.data.installScripts, ["preinstall", "install", "postinstall"]);
+    assert.equal(result.data.oamNotes.length, 1);
+    assert.match(result.data.oamNotes[0], /preinstall, install, postinstall/);
+  });
+
   it("npm_version does not flag a build script outside the install phases as native", async () => {
     mockFetch(200, {
       name: "better-sqlite3",
@@ -1261,6 +1280,136 @@ describe("Download handlers", () => {
     }
   });
 
+  it("npm_downloads_bulk marks scoped lookups that miss the 60s budget as { error }", async () => {
+    // 11 scoped names: the limiter (10 in flight) queues the 11th. The first
+    // fetch to complete advances Date.now by 61s (async, so all are queued
+    // first); when the 11th gets its slot the deadline has passed.
+    const scoped = Array.from({ length: 11 }, (_, i) => `@s/p${i}`);
+    const realNow = Date.now;
+    let advanced = false;
+    try {
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const m = /@s%2Fp(\d+)$/.exec(url);
+        await new Promise((r) => setTimeout(r, 1));
+        if (!advanced) {
+          advanced = true;
+          const base = realNow();
+          Date.now = () => base + 61_000;
+        }
+        return new Response(JSON.stringify({ downloads: 1, package: `@s/p${m?.[1]}` }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as typeof fetch;
+      const tool = findTool(downloadTools, "npm_downloads_bulk");
+      const result = (await tool.handler({ packages: scoped })) as {
+        ok: boolean;
+        data: Record<string, { downloads?: number; error?: string }>;
+      };
+      assert.equal(result.ok, true);
+      const skipped = Object.values(result.data).filter((v) => /budget expired/.test(v?.error ?? ""));
+      assert.equal(skipped.length, 1, "the queued 11th scoped lookup is reported, not dropped");
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  it("npm_downloads_bulk maps a scoped empty-body 2xx to { error } without failing the other names", async () => {
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("@types%2Fempty")) {
+        return new Response("", { status: 200, headers: { "content-length": "0" } });
+      }
+      return new Response(JSON.stringify({ downloads: 9, package: "@types/node" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+    const tool = findTool(downloadTools, "npm_downloads_bulk");
+    const result = (await tool.handler({ packages: ["@types/empty", "@types/node"] })) as {
+      ok: boolean;
+      data: Record<string, unknown>;
+    };
+    assert.equal(result.ok, true);
+    assert.match((result.data["@types/empty"] as { error?: string }).error ?? "", /empty body/);
+    assert.equal((result.data["@types/node"] as { downloads: number }).downloads, 9);
+  });
+
+  it("npm_downloads_bulk fails the whole call on a 5xx unscoped bulk request, even with scoped names present", async () => {
+    process.env.NPM_RETRY_BACKOFF_MS = "0";
+    try {
+      let scopedFetched = false;
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes("@types%2Fnode")) {
+          scopedFetched = true;
+          return new Response(JSON.stringify({ downloads: 1, package: "@types/node" }), { status: 200 });
+        }
+        return new Response("upstream down", { status: 503 });
+      }) as typeof fetch;
+      const tool = findTool(downloadTools, "npm_downloads_bulk");
+      const result = (await tool.handler({ packages: ["express", "@types/node"] })) as {
+        ok: boolean;
+        status: number;
+        error: string;
+      };
+      assert.equal(result.ok, false);
+      assert.equal(result.status, 503);
+      assert.match(result.error, /HTTP 503/);
+      assert.equal(scopedFetched, false, "the unscoped failure returns before the scoped fan-out");
+    } finally {
+      delete process.env.NPM_RETRY_BACKOFF_MS;
+    }
+  });
+
+  it("npm_downloads_bulk returns 502 on an empty-body unscoped 2xx", async () => {
+    globalThis.fetch = (async () =>
+      new Response("", { status: 200, headers: { "content-length": "0" } })) as typeof fetch;
+    const tool = findTool(downloadTools, "npm_downloads_bulk");
+    const result = (await tool.handler({ packages: ["express", "koa"] })) as {
+      ok: boolean;
+      status: number;
+      error: string;
+    };
+    assert.equal(result.ok, false);
+    assert.equal(result.status, 502);
+    assert.match(result.error, /empty body/);
+  });
+
+  it("npm_downloads_bulk treats a non-object unscoped 2xx body as an unusable payload, not as null names", async () => {
+    const tool = findTool(downloadTools, "npm_downloads_bulk");
+    for (const body of ['"oops"', "123", "[]"]) {
+      globalThis.fetch = (async () =>
+        new Response(body, {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })) as typeof fetch;
+      const result = (await tool.handler({ packages: ["express", "koa"] })) as {
+        ok: boolean;
+        status: number;
+        error: string;
+      };
+      assert.equal(result.ok, false, `body ${body} must not report ok`);
+      assert.equal(result.status, 502);
+      assert.match(result.error, /empty body/);
+    }
+  });
+
+  it("npm_downloads_bulk surfaces a non-object scoped 2xx body as { error }, not the raw value", async () => {
+    globalThis.fetch = (async () =>
+      new Response('"oops"', { status: 200, headers: { "Content-Type": "application/json" } })) as typeof fetch;
+    const tool = findTool(downloadTools, "npm_downloads_bulk");
+    const result = (await tool.handler({ packages: ["@types/node"] })) as {
+      ok: boolean;
+      data: Record<string, { error?: string; downloads?: number }>;
+    };
+    assert.equal(result.ok, true);
+    const row = result.data["@types/node"];
+    assert.equal(row.downloads, undefined);
+    assert.match(row.error ?? "", /empty body/);
+  });
+
   it("npm_downloads_bulk fails the call on a multi-name unscoped 404 (defensive) instead of nulling every name", async () => {
     // Measured: the endpoint answers 2+ names with 200 and a null per missing
     // name; a 404 only occurs for a single name, which is mapped to null. If a
@@ -2086,6 +2235,160 @@ describe("npm_outdated", () => {
     assert.deepEqual(rows.clean.advisories, { installed: 0, latest: 0 });
   });
 
+  it("returns a row error when no published version matches the installed version/range", async () => {
+    mockRegistry(
+      { express: abbrev("express", "4.21.0", { "4.18.2": {}, "4.21.0": {} }) },
+      () => new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }),
+    );
+    const tool = findTool(analysisTools, "npm_outdated");
+    const result = (await tool.handler({ packages: { express: "9.9.9" } })) as {
+      ok: boolean;
+      data: {
+        packages: Array<{
+          behind: string;
+          error?: string;
+          latest: string | null;
+          wanted: string | null;
+          advisories: { installed: number | null; latest: number | null };
+        }>;
+      };
+    };
+    assert.equal(result.ok, true);
+    const row = result.data.packages[0];
+    assert.equal(row.behind, "unknown");
+    assert.match(row.error ?? "", /No published version matches "9\.9\.9"/);
+    assert.equal(row.latest, "4.21.0", "the latest tag is still reported");
+    assert.equal(row.wanted, null);
+    assert.deepEqual(row.advisories, { installed: null, latest: null });
+  });
+
+  it("returns a row error when the packument has no dist-tags.latest, keeping the resolved installed version", async () => {
+    mockRegistry(
+      {
+        nolatest: {
+          name: "nolatest",
+          "dist-tags": {},
+          versions: {
+            "1.0.0": { name: "nolatest", version: "1.0.0" },
+            "1.2.0": { name: "nolatest", version: "1.2.0" },
+          },
+        },
+      },
+      () => new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }),
+    );
+    const tool = findTool(analysisTools, "npm_outdated");
+    const result = (await tool.handler({ packages: { nolatest: "^1.0.0" } })) as {
+      ok: boolean;
+      data: {
+        packages: Array<{ installed: string; latest: string | null; wanted?: unknown; behind: string; error?: string }>;
+      };
+    };
+    assert.equal(result.ok, true);
+    const row = result.data.packages[0];
+    assert.equal(row.installed, "1.2.0");
+    assert.equal(row.latest, null);
+    assert.equal(row.behind, "unknown");
+    assert.match(row.error ?? "", /no dist-tags\.latest/);
+  });
+
+  it("keeps the surviving side's advisory count when one of the two POSTs fails", async () => {
+    process.env.NPM_RETRY_BACKOFF_MS = "0";
+    try {
+      mockRegistry({ lodash: abbrev("lodash", "4.17.24", { "4.17.20": {}, "4.17.24": {} }) }, (body) => {
+        if (body.lodash?.[0] === "4.17.20") {
+          return new Response(JSON.stringify({ lodash: [{ id: 1 }, { id: 2 }, { id: 3 }] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response("upstream down", { status: 503 });
+      });
+      const tool = findTool(analysisTools, "npm_outdated");
+      const result = (await tool.handler({ packages: { lodash: "4.17.20" } })) as {
+        data: {
+          auditReliable: boolean;
+          auditError?: string;
+          packages: Array<{ advisories: { installed: number | null; latest: number | null } }>;
+        };
+      };
+      assert.equal(result.data.auditReliable, false);
+      assert.ok(result.data.auditError);
+      assert.deepEqual(result.data.packages[0].advisories, { installed: 3, latest: null });
+    } finally {
+      delete process.env.NPM_RETRY_BACKOFF_MS;
+    }
+  });
+
+  it("sends no advisory POST when every row failed, and keeps auditReliable true with null advisories", async () => {
+    process.env.NPM_RETRY_BACKOFF_MS = "0";
+    try {
+      let posts = 0;
+      mockRegistry({}, () => {
+        posts++;
+        return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+      });
+      const tool = findTool(analysisTools, "npm_outdated");
+      const result = (await tool.handler({ packages: { "no-such-pkg-zzz": "1.0.0" } })) as {
+        ok: boolean;
+        data: {
+          auditReliable: boolean;
+          packages: Array<{ error?: string; advisories: { installed: number | null; latest: number | null } }>;
+        };
+      };
+      assert.equal(result.ok, true);
+      assert.equal(posts, 0, "nothing to audit, so no POST");
+      assert.equal(result.data.auditReliable, true);
+      assert.ok(result.data.packages[0].error, "the null advisories are explained by the row's own error");
+      assert.deepEqual(result.data.packages[0].advisories, { installed: null, latest: null });
+    } finally {
+      delete process.env.NPM_RETRY_BACKOFF_MS;
+    }
+  });
+
+  it("does not throw when dist-tags.latest names a version absent from versions", async () => {
+    mockRegistry(
+      {
+        halfwritten: {
+          name: "halfwritten",
+          "dist-tags": { latest: "2.0.0" },
+          // 2.0.0 is in the tag but not in `versions` (mid-publish packument).
+          versions: { "1.0.0": { name: "halfwritten", version: "1.0.0" } },
+        },
+      },
+      () => new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }),
+    );
+    const tool = findTool(analysisTools, "npm_outdated");
+    const result = (await tool.handler({ packages: { halfwritten: "1.0.0" } })) as {
+      ok: boolean;
+      data: { packages: Array<{ behind: string; latestDeprecated: string | false; latest: string }> };
+    };
+    assert.equal(result.ok, true);
+    const row = result.data.packages[0];
+    assert.equal(row.latest, "2.0.0");
+    assert.equal(row.behind, "major");
+    assert.equal(row.latestDeprecated, false);
+  });
+
+  it("reads a non-array advisory value as zero advisories", async () => {
+    mockRegistry(
+      { lodash: abbrev("lodash", "4.17.24", { "4.17.20": {}, "4.17.24": {} }) },
+      () =>
+        new Response(JSON.stringify({ lodash: null }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+    const tool = findTool(analysisTools, "npm_outdated");
+    const result = (await tool.handler({ packages: { lodash: "4.17.20" } })) as {
+      data: {
+        auditReliable: boolean;
+        packages: Array<{ advisories: { installed: number | null; latest: number | null } }>;
+      };
+    };
+    assert.equal(result.data.auditReliable, true);
+    assert.deepEqual(result.data.packages[0].advisories, { installed: 0, latest: 0 });
+  });
+
   it("leaves advisory counts null and reports auditReliable false when the advisory POST fails", async () => {
     process.env.NPM_RETRY_BACKOFF_MS = "0";
     try {
@@ -2831,10 +3134,11 @@ describe("Types handler", () => {
     });
     const tool = findTool(packageTools, "npm_types");
     const result = (await tool.handler({ name: "zod" })) as {
-      data: { builtinTypes: boolean; typesEntry: string };
+      data: { builtinTypes: boolean; typesEntry: string; recommendation: string };
     };
     assert.equal(result.data.builtinTypes, true);
     assert.equal(result.data.typesEntry, "./index.d.ts");
+    assert.match(result.data.recommendation, /Built-in types included/);
   });
 
   it("npm_types handles scoped package @types naming", async () => {

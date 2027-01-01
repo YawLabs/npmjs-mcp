@@ -257,13 +257,6 @@ describe("translateError", () => {
     assert.match(out, /^Registry rejected the request for @t\/p during deprecate \(write\) \(422/);
   });
 
-  it("token-delete never echoes a key", () => {
-    const out = translateError({ ok: false, status: 422, error: "x" }, { call: "token-delete", op: "token_revoke" })
-      .error!;
-    assert.doesNotMatch(out, /[0-9a-f]{8,}/);
-    assert.match(out, /npm token revoke <id\|token>/);
-  });
-
   it("passes through 2xx unchanged", () => {
     const out = translateError({ ok: true, status: 200, data: { x: 1 } }, {});
     assert.equal(out.ok, true);

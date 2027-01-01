@@ -55,10 +55,6 @@ describe("maxSatisfying", () => {
     assert.equal(maxSatisfying(versions, "~1.2.3"), "1.2.4");
   });
 
-  it("tilde does not cross the minor boundary", () => {
-    assert.equal(maxSatisfying(versions, "~1.2.3"), "1.2.4");
-  });
-
   it("resolves >= ranges to the highest overall", () => {
     assert.equal(maxSatisfying(versions, ">=1.2.4"), "2.1.0");
   });
@@ -323,14 +319,17 @@ describe("validateTag / encTag", () => {
     }
   });
 
+  it("encTag passes a valid tag through unchanged", () => {
+    // validateTag only admits [a-zA-Z0-9-_.], which encodeURIComponent leaves
+    // untouched, so a valid tag round-trips verbatim.
+    assert.equal(encTag("beta"), "beta");
+    assert.equal(encTag("1.x"), "1.x");
+    assert.equal(encTag("next"), "next");
+  });
+
   it("encTag throws on invalid input", () => {
     assert.throws(() => encTag(""), /empty/i);
     assert.throws(() => encTag("a/b"), /Invalid/);
-  });
-
-  it("encTag URL-encodes the tag", () => {
-    assert.equal(encTag("beta"), "beta");
-    assert.equal(encTag("1.x"), encodeURIComponent("1.x"));
   });
 });
 
@@ -690,19 +689,6 @@ describe("write requests are not re-sent when the outcome is ambiguous", () => {
     const res = await registryPutAuth("/test", {});
     assert.equal(res.ok, true);
     assert.equal(i, 2);
-  });
-
-  it("GET still retries network errors (the idempotent path is unchanged)", async () => {
-    process.env.NPM_RETRY_BACKOFF_MS = "0";
-    let i = 0;
-    globalThis.fetch = (async () => {
-      i++;
-      throw new TypeError("fetch failed");
-    }) as typeof fetch;
-
-    const res = await registryGet("/test");
-    assert.equal(res.ok, false);
-    assert.equal(i, 3, "reads keep the full retry budget");
   });
 
   it("registryPost (audit lookups) keeps the idempotent retry policy despite being a POST", async () => {

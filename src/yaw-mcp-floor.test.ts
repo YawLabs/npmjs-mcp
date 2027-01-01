@@ -103,20 +103,19 @@ describe("check-yaw-mcp-floor catches drift", () => {
     assert.equal(r.code, 0, r.out);
   });
 
-  it("drifts on an unparseable package.json instead of crashing or passing", () => {
-    const root = fixture({});
-    writeFileSync(join(root, "package.json"), "{not json");
-    const r = runChecker(root);
-    assert.equal(r.code, 1, r.out);
-    assert.match(r.out, /DRIFT: could not read package\.json/);
-  });
-
-  it("drifts on a missing package.json instead of crashing or passing", () => {
-    const root = fixture({});
-    rmSync(join(root, "package.json"));
-    const r = runChecker(root);
-    assert.equal(r.code, 1, r.out);
-    assert.match(r.out, /DRIFT: could not read package\.json/);
+  it("drifts on an unreadable package.json (unparseable or missing) instead of crashing or passing", () => {
+    // One try/catch covers readFileSync + JSON.parse, so both failure modes
+    // land on the same DRIFT line; pin both fixtures.
+    for (const breakIt of [
+      (root: string) => writeFileSync(join(root, "package.json"), "{not json"),
+      (root: string) => rmSync(join(root, "package.json")),
+    ]) {
+      const root = fixture({});
+      breakIt(root);
+      const r = runChecker(root);
+      assert.equal(r.code, 1, r.out);
+      assert.match(r.out, /DRIFT: could not read package\.json/);
+    }
   });
 
   it("flags the v-prefixed 'or later' spelling of a stale claim", () => {

@@ -2449,9 +2449,20 @@ describe("npm_outdated", () => {
       },
     );
     const tool = findTool(analysisTools, "npm_outdated");
-    await tool.handler({ packages: { one: "1.0.0", two: "2.0.0" } });
+    const result = (await tool.handler({ packages: { one: "1.0.0", two: "2.0.0" } })) as {
+      data: {
+        auditReliable: boolean;
+        packages: Array<{ advisories: { installed: number | null; latest: number | null } }>;
+      };
+    };
     assert.equal(bodies.length, 1, "identical bodies for two packages share one POST");
     assert.deepEqual(bodies[0], { one: ["1.0.0"], two: ["2.0.0"] });
+    // One POST serves both installed and latest when the bodies are identical
+    // (installed === latest for every row), and its counts land on both fields.
+    assert.equal(result.data.auditReliable, true);
+    for (const row of result.data.packages) {
+      assert.deepEqual(row.advisories, { installed: 0, latest: 0 });
+    }
   });
 
   it("resolves a scoped package name in npm_outdated", async () => {
@@ -2499,25 +2510,6 @@ describe("npm_outdated", () => {
     } finally {
       delete process.env.NPM_RETRY_BACKOFF_MS;
     }
-  });
-
-  it("sends one advisory POST when every package is up to date (installed === latest)", async () => {
-    const bodies: Record<string, string[]>[] = [];
-    mockRegistry({ current: abbrev("current", "1.2.3", { "1.2.3": {} }) }, (body) => {
-      bodies.push(body);
-      return new Response(JSON.stringify({}), { status: 200, headers: { "Content-Type": "application/json" } });
-    });
-    const tool = findTool(analysisTools, "npm_outdated");
-    const result = (await tool.handler({ packages: { current: "1.2.3" } })) as {
-      data: {
-        auditReliable: boolean;
-        packages: Array<{ advisories: { installed: number | null; latest: number | null } }>;
-      };
-    };
-    assert.equal(bodies.length, 1, "identical bodies share one POST");
-    assert.deepEqual(bodies[0], { current: ["1.2.3"] });
-    assert.equal(result.data.auditReliable, true);
-    assert.deepEqual(result.data.packages[0].advisories, { installed: 0, latest: 0 });
   });
 
   it("marks rows that never got a limiter slot before the 60s deadline as truncated", async () => {

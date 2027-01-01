@@ -69,10 +69,6 @@ describe("Tool definitions", () => {
 
   for (const tool of allTools) {
     describe(tool.name, () => {
-      it("should have a non-empty name", () => {
-        assert.ok(tool.name.length > 0);
-      });
-
       it("should have a name prefixed with npm_", () => {
         assert.ok(tool.name.startsWith("npm_"), `Tool name ${tool.name} should start with npm_`);
       });

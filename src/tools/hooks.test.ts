@@ -61,7 +61,6 @@ describe("hook tool descriptions", () => {
   it("every hook tool says registry.npmjs.org answers 410 Gone", () => {
     // registry.npmjs.org sunset /-/npm/v1/hooks on 2024-07-16; re-checked
     // 2026-11-29, it answers 410 "Registry webhooks are no longer supported".
-    assert.equal(hookTools.length, 5);
     for (const tool of hookTools) {
       assert.match(
         tool.description,

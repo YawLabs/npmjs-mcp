@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0] -- 2026-12-31
+
 ### Added
 - **New tool `npm_outdated` (Analysis, now 5 tools; 65 total).** Takes `{ packages: { name: version } }` — the installed versions, supplied by the caller from package.json or the lockfile, so the server still reads no files — and returns per package: `requested` (the caller's input verbatim), `installed` (the resolved exact version when the input was a range), `latest`, `behind` (`major` / `minor` / `patch` / `none` / `ahead` / `unknown`), `wanted` (newest version a caret range from the installed version allows), `latestDeprecated` and `installedDeprecated`, and `advisories: { installed, latest }`. A range value (`^4.18.0`) resolves to the highest published version it allows; an empty or whitespace-only value is rejected up front as HTTP 400 (left alone it would resolve to `latest` and report the package as up to date). One abbreviated packument fetch per package (10 in flight, 60s budget, checked inside the limiter slot so a queued row that misses the deadline is reported `truncated` and `error: 'not checked (time budget expired)'`) plus up to two batched advisory POSTs — installed versions and latest versions separately (concurrently when the bodies differ), because the bulk advisory endpoint returns the UNION across the versions sent for a name (measured on lodash: 4.17.20 alone -> 4 advisories, 4.17.21 alone -> 2, both -> 4); when every installed version equals latest the two bodies are identical and one POST is sent. A failed package row keeps its `error` with null `wanted`/`advisories`; a failed advisory POST — including an empty-body 2xx, which sets `auditError` — leaves counts `null` and `auditReliable: false` rather than claiming 0. New helper `versionLag(current, latest)` in api.ts compares the numeric major.minor.patch triple only (a prerelease suffix is ignored).
 
@@ -639,7 +641,8 @@ _Closes #1._
 - Initial release — 22 tools for npm registry intelligence (read-side).
 - Tool definition tests.
 
-[Unreleased]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.9...HEAD
+[Unreleased]: https://github.com/YawLabs/npmjs-mcp/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.9...v0.18.0
 [0.17.9]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.8...v0.17.9
 [0.17.8]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.7...v0.17.8
 [0.17.7]: https://github.com/YawLabs/npmjs-mcp/compare/v0.17.6...v0.17.7

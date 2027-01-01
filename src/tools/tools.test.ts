@@ -54,7 +54,7 @@ describe("Tool definitions", () => {
       3 + // dependencyTools
       4 + // downloadTools
       3 + // securityTools
-      4 + // analysisTools
+      5 + // analysisTools
       3 + // registryTools
       5 + // authTools
       5 + // orgTools
@@ -163,7 +163,7 @@ describe("Tool modules export correct counts", () => {
   it("dependencyTools has 3 tools", () => assert.equal(dependencyTools.length, 3));
   it("downloadTools has 4 tools", () => assert.equal(downloadTools.length, 4));
   it("securityTools has 3 tools", () => assert.equal(securityTools.length, 3));
-  it("analysisTools has 4 tools", () => assert.equal(analysisTools.length, 4));
+  it("analysisTools has 5 tools", () => assert.equal(analysisTools.length, 5));
   it("registryTools has 3 tools", () => assert.equal(registryTools.length, 3));
   it("authTools has 5 tools", () => assert.equal(authTools.length, 5));
   it("orgTools has 5 tools", () => assert.equal(orgTools.length, 5));

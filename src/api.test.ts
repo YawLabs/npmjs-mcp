@@ -21,6 +21,7 @@ import {
   validateTag,
   validateTeam,
   validateUsername,
+  versionLag,
 } from "./api.js";
 
 // ─── maxSatisfying ───
@@ -122,6 +123,27 @@ describe("maxSatisfying", () => {
     // matched the hyphen-range separator and let 2.0.0-beta.1 slip through.
     const withPre = ["1.0.0", "1.2.0", "2.0.0-beta.1", "2.0.0"];
     assert.equal(maxSatisfying(withPre, "1.0.0 - 2.0.0"), "2.0.0");
+  });
+
+  // ─── versionLag ───
+
+  it("versionLag names the highest component that differs", () => {
+    assert.equal(versionLag("1.0.0", "2.0.0"), "major");
+    assert.equal(versionLag("1.2.0", "1.3.0"), "minor");
+    assert.equal(versionLag("1.2.3", "1.2.4"), "patch");
+    assert.equal(versionLag("1.2.3", "1.2.3"), "none");
+  });
+
+  it("versionLag reports 'ahead' when current is greater, and null for unparseable input", () => {
+    assert.equal(versionLag("2.0.0", "1.0.0"), "ahead");
+    assert.equal(versionLag("latest", "1.0.0"), null);
+    assert.equal(versionLag("1.0.0", "next"), null);
+  });
+
+  it("versionLag compares the numeric triple only (prerelease suffix ignored)", () => {
+    assert.equal(versionLag("2.0.0-beta.1", "1.0.0"), "ahead");
+    assert.equal(versionLag("1.0.0", "2.0.0-beta.1"), "major");
+    assert.equal(versionLag("1.0.0-beta.1", "1.0.0"), "none");
   });
 
   it("prerelease targeting still works when range explicitly names a prerelease", () => {

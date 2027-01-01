@@ -271,6 +271,88 @@ describe("Package handlers", () => {
     assert.equal(result.data.version, "4.18.2");
     assert.ok("dist" in result.data);
     assert.ok("dependencies" in result.data);
+    assert.deepEqual(result.data.bin, []);
+    assert.deepEqual(result.data.installScripts, []);
+    assert.deepEqual(result.data.oamNotes, []);
+  });
+
+  it("npm_version reports bin commands, module type and install-phase scripts", async () => {
+    mockFetch(200, {
+      name: "@scope/tool",
+      version: "1.2.3",
+      type: "module",
+      bin: "cli.js",
+      scripts: { test: "node --test", build: "tsc", postinstall: "node install.js" },
+      dist: { shasum: "abc", tarball: "https://registry.npmjs.org/@scope/tool/-/tool-1.2.3.tgz" },
+    });
+    const tool = findTool(packageTools, "npm_version");
+    const result = (await tool.handler({ name: "@scope/tool" })) as {
+      ok: boolean;
+      data: { bin: string[]; type: string; installScripts: string[]; oamNotes: string[] };
+    };
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.data.bin, ["tool"], "a string bin is named after the unscoped package");
+    assert.equal(result.data.type, "module");
+    assert.deepEqual(result.data.installScripts, ["postinstall"], "test/build scripts are not install phases");
+    assert.equal(result.data.oamNotes.length, 1);
+    assert.match(result.data.oamNotes[0], /postinstall/);
+    assert.match(result.data.oamNotes[0], /oam trust add @scope\/tool/);
+    assert.match(result.data.oamNotes[0], /--allow-scripts=@scope\/tool/);
+  });
+
+  it("npm_version flags a native addon built by an install script", async () => {
+    mockFetch(200, {
+      name: "bcrypt",
+      version: "6.0.0",
+      bin: { bcrypt: "bin/bcrypt" },
+      scripts: { test: "jest", install: "node-gyp-build" },
+      dist: { shasum: "abc", tarball: "https://registry.npmjs.org/bcrypt/-/bcrypt-6.0.0.tgz" },
+    });
+    const tool = findTool(packageTools, "npm_version");
+    const result = (await tool.handler({ name: "bcrypt" })) as {
+      ok: boolean;
+      data: { bin: string[]; installScripts: string[]; oamNotes: string[] };
+    };
+    assert.deepEqual(result.data.bin, ["bcrypt"]);
+    assert.deepEqual(result.data.installScripts, ["install"]);
+    assert.equal(result.data.oamNotes.length, 2);
+    assert.match(result.data.oamNotes[1], /Native addon/);
+    assert.match(result.data.oamNotes[1], /OAM_ENABLE_NATIVE_ADDONS=1/);
+  });
+
+  it("npm_version treats gypfile: true as native even without an install script", async () => {
+    mockFetch(200, {
+      name: "pkg",
+      version: "1.0.0",
+      gypfile: true,
+      scripts: { build: "node-gyp rebuild" },
+      dist: { shasum: "abc", tarball: "https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz" },
+    });
+    const tool = findTool(packageTools, "npm_version");
+    const result = (await tool.handler({ name: "pkg" })) as {
+      ok: boolean;
+      data: { gypfile: boolean; installScripts: string[]; oamNotes: string[] };
+    };
+    assert.equal(result.data.gypfile, true);
+    assert.deepEqual(result.data.installScripts, []);
+    assert.equal(result.data.oamNotes.length, 1);
+    assert.match(result.data.oamNotes[0], /Native addon/);
+  });
+
+  it("npm_version does not flag a build script outside the install phases as native", async () => {
+    mockFetch(200, {
+      name: "better-sqlite3",
+      version: "12.0.0",
+      scripts: { build: "node-gyp rebuild", test: "mocha" },
+      dist: { shasum: "abc", tarball: "https://registry.npmjs.org/better-sqlite3/-/better-sqlite3-12.0.0.tgz" },
+    });
+    const tool = findTool(packageTools, "npm_version");
+    const result = (await tool.handler({ name: "better-sqlite3" })) as {
+      ok: boolean;
+      data: { installScripts: string[]; oamNotes: string[] };
+    };
+    assert.deepEqual(result.data.installScripts, []);
+    assert.deepEqual(result.data.oamNotes, []);
   });
 
   it("npm_versions calls GET /{name}", async () => {
@@ -1049,26 +1131,157 @@ describe("Download handlers", () => {
   });
 
   it("npm_downloads_bulk joins package names", async () => {
-    mockFetch(200, {});
+    mockFetch(200, { express: { downloads: 1 }, koa: { downloads: 2 }, fastify: { downloads: 3 } });
     const tool = findTool(downloadTools, "npm_downloads_bulk");
-    await tool.handler({ packages: ["express", "koa", "fastify"] });
+    const result = (await tool.handler({ packages: ["express", "koa", "fastify"] })) as {
+      ok: boolean;
+      data: Record<string, { downloads: number }>;
+    };
     assert.ok(lastRequest!.url.includes("/downloads/point/last-week/express,koa,fastify"));
+    assert.equal(result.data.express.downloads, 1);
+    assert.equal(result.data.fastify.downloads, 3);
   });
 
-  it("npm_downloads_bulk rejects scoped packages with actionable 400", async () => {
+  it("npm_downloads_bulk normalizes the single-name response (a bare point object, not a map)", async () => {
+    // Measured: /downloads/point/last-week/express answers
+    // { downloads, start, end, package: "express" } — NOT { express: {...} }.
+    // Without normalization the merge looked up data["express"] and produced null.
+    mockFetch(200, { downloads: 193014300, start: "2026-12-24", end: "2026-12-30", package: "express" });
     const tool = findTool(downloadTools, "npm_downloads_bulk");
-    const result = (await tool.handler({ packages: ["express", "@yawlabs/npmjs-mcp"] })) as {
+    const result = (await tool.handler({ packages: ["express"] })) as {
       ok: boolean;
-      status: number;
-      error: string;
+      data: Record<string, { downloads: number } | null>;
     };
-    assert.equal(result.ok, false);
-    assert.equal(result.status, 400);
-    assert.match(result.error, /scoped packages/);
-    assert.match(result.error, /@yawlabs\/npmjs-mcp/);
-    assert.match(result.error, /npm_downloads/);
-    // Must not have hit the network
-    assert.equal(lastRequest, undefined);
+    assert.ok(lastRequest!.url.includes("/downloads/point/last-week/express"));
+    assert.equal((result.data.express as { downloads: number }).downloads, 193014300);
+  });
+
+  it("npm_downloads_bulk accepts a scoped-only list (no unscoped request at all)", async () => {
+    mockFetch(200, { downloads: 5, package: "@types/node" });
+    const tool = findTool(downloadTools, "npm_downloads_bulk");
+    const result = (await tool.handler({ packages: ["@types/node"] })) as {
+      ok: boolean;
+      data: Record<string, { downloads: number }>;
+    };
+    assert.ok(lastRequest!.url.endsWith("/downloads/point/last-week/@types%2Fnode"));
+    assert.equal(requests.length, 1, "only the per-scoped-package request");
+    assert.equal((result.data["@types/node"] as { downloads: number }).downloads, 5);
+  });
+
+  it("npm_downloads_bulk fetches scoped packages individually and merges them in input order", async () => {
+    process.env.NPM_RETRY_BACKOFF_MS = "0";
+    try {
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const json = (body: unknown, status = 200) =>
+          new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+        if (url.includes("/downloads/point/last-week/express,@types%2Fnode")) {
+          // The bulk endpoint refuses scoped names as a mixed list; the tool
+          // must never send that request.
+          return json({ error: "scoped packages are not currently supported in bulk lookups" }, 400);
+        }
+        if (url.includes("/downloads/point/last-week/express")) return json({ express: { downloads: 10 } });
+        if (url.endsWith("/downloads/point/last-week/@types%2Fnode")) {
+          return json({ downloads: 20, package: "@types/node" });
+        }
+        return new Response("Not found", { status: 404 });
+      }) as typeof fetch;
+
+      const tool = findTool(downloadTools, "npm_downloads_bulk");
+      const result = (await tool.handler({ packages: ["express", "@types/node"] })) as {
+        ok: boolean;
+        data: Record<string, { downloads: number } | null>;
+      };
+      assert.equal(result.ok, true);
+      assert.equal((result.data.express as { downloads: number }).downloads, 10);
+      assert.equal((result.data["@types/node"] as { downloads: number }).downloads, 20);
+      assert.deepEqual(Object.keys(result.data), ["express", "@types/node"]);
+    } finally {
+      delete process.env.NPM_RETRY_BACKOFF_MS;
+    }
+  });
+
+  it("npm_downloads_bulk maps a 404 scoped package to null and a 5xx to an error, without failing the batch", async () => {
+    process.env.NPM_RETRY_BACKOFF_MS = "0";
+    try {
+      const urls: string[] = [];
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        urls.push(url);
+        if (url.endsWith("@types%2Fmissing")) return new Response("Not found", { status: 404 });
+        return new Response("upstream down", { status: 503 });
+      }) as typeof fetch;
+
+      const tool = findTool(downloadTools, "npm_downloads_bulk");
+      const result = (await tool.handler({ packages: ["@types/missing", "@types/flaky"] })) as {
+        ok: boolean;
+        data: Record<string, unknown>;
+      };
+      assert.equal(result.ok, true);
+      assert.equal(result.data["@types/missing"], null, "404 is the same null the bulk endpoint gives a missing name");
+      // 503 is retried by api.ts and still failed -> an error object, not null:
+      // null would claim the package has no downloads record.
+      const flaky = result.data["@types/flaky"] as { error?: string } | null;
+      assert.ok(flaky && typeof flaky === "object" && typeof flaky.error === "string");
+      assert.match(flaky.error, /HTTP 503/);
+      // Only the per-scoped-package endpoint is called: no comma-joined request.
+      assert.ok(urls.length > 0);
+      for (const url of urls) {
+        assert.match(url, /^https:\/\/api\.npmjs\.org\/downloads\/point\/last-week\/@types%2F(?:missing|flaky)$/);
+      }
+    } finally {
+      delete process.env.NPM_RETRY_BACKOFF_MS;
+    }
+  });
+
+  it("npm_downloads_bulk maps a single missing unscoped name (a 404 from the bulk URL) to null", async () => {
+    process.env.NPM_RETRY_BACKOFF_MS = "0";
+    try {
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith("/downloads/point/last-week/zzz-missing")) {
+          return new Response(JSON.stringify({ error: "package zzz-missing not found" }), { status: 404 });
+        }
+        return new Response(JSON.stringify({ downloads: 7, package: "@types/node" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as typeof fetch;
+
+      const tool = findTool(downloadTools, "npm_downloads_bulk");
+      const result = (await tool.handler({ packages: ["zzz-missing", "@types/node"] })) as {
+        ok: boolean;
+        data: Record<string, unknown>;
+      };
+      assert.equal(result.ok, true);
+      assert.equal(result.data["zzz-missing"], null);
+      assert.equal((result.data["@types/node"] as { downloads: number }).downloads, 7);
+    } finally {
+      delete process.env.NPM_RETRY_BACKOFF_MS;
+    }
+  });
+
+  it("npm_downloads_bulk fails the call on a multi-name unscoped 404 (defensive) instead of nulling every name", async () => {
+    // Measured: the endpoint answers 2+ names with 200 and a null per missing
+    // name; a 404 only occurs for a single name, which is mapped to null. If a
+    // 404 ever does arrive for 2+ names it names no package, so failing beats
+    // nulling every name and hiding a real one behind a different missing one.
+    process.env.NPM_RETRY_BACKOFF_MS = "0";
+    try {
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ error: "package zzz-missing-2 not found" }), { status: 404 })) as typeof fetch;
+      const tool = findTool(downloadTools, "npm_downloads_bulk");
+      const result = (await tool.handler({ packages: ["express", "zzz-missing-2"] })) as {
+        ok: boolean;
+        status: number;
+        error: string;
+      };
+      assert.equal(result.ok, false);
+      assert.equal(result.status, 404);
+      assert.match(result.error, /zzz-missing-2/);
+    } finally {
+      delete process.env.NPM_RETRY_BACKOFF_MS;
+    }
   });
 
   it("npm_version_downloads defaults to last-week", async () => {
@@ -1733,6 +1946,375 @@ describe("Analysis handlers", () => {
   });
 });
 
+describe("npm_outdated", () => {
+  // Minimal abbreviated packument: only what the handler reads.
+  const abbrev = (name: string, latest: string, versions: Record<string, { deprecated?: string }>) => ({
+    name,
+    "dist-tags": { latest },
+    versions: Object.fromEntries(
+      Object.entries(versions).map(([ver, extra]) => [ver, { name, version: ver, ...extra }]),
+    ),
+  });
+
+  /** Routes GET /{name} by the last path segment and POST /advisories/bulk by name. */
+  function mockRegistry(packuments: Record<string, unknown>, advisories: (body: Record<string, string[]>) => Response) {
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/npm/v1/security/advisories/bulk")) {
+        return advisories(JSON.parse(String(init?.body ?? "{}")) as Record<string, string[]>);
+      }
+      const name = decodeURIComponent(url.split("/").pop() ?? "");
+      for (const [key, data] of Object.entries(packuments)) {
+        if (key === name) {
+          return new Response(JSON.stringify(data), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+      }
+      return new Response("Not found", { status: 404 });
+    }) as typeof fetch;
+  }
+
+  it("classifies major/minor/patch/none/ahead and resolves a range to the version it allows", async () => {
+    mockRegistry(
+      {
+        differ: abbrev("differ", "4.0.0", { "1.0.0": {}, "2.0.0": {}, "3.1.0": {}, "3.1.5": {}, "4.0.0": {} }),
+        minor: abbrev("minor", "2.3.0", { "2.1.4": {}, "2.3.0": {} }),
+        patch: abbrev("patch", "1.0.5", { "1.0.4": {}, "1.0.5": {} }),
+        current: abbrev("current", "1.2.3", { "1.2.3": {} }),
+        ahead: abbrev("ahead", "1.0.0", { "1.0.0": {}, "2.0.0": {} }),
+      },
+      () => new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }),
+    );
+    const tool = findTool(analysisTools, "npm_outdated");
+    const result = (await tool.handler({
+      packages: {
+        differ: "1.0.0",
+        minor: "2.1.4",
+        patch: "1.0.4",
+        current: "1.2.3",
+        ahead: "2.0.0",
+      },
+    })) as {
+      ok: boolean;
+      data: {
+        checked: number;
+        outdatedCount: number;
+        behindCounts: Record<string, number>;
+        packages: Array<Record<string, unknown>>;
+      };
+    };
+    assert.equal(result.ok, true);
+    const rows = Object.fromEntries(result.data.packages.map((r) => [r.name, r]));
+    assert.equal(rows.differ.behind, "major");
+    assert.equal(rows.minor.behind, "minor");
+    assert.equal(rows.patch.behind, "patch");
+    assert.equal(rows.current.behind, "none");
+    assert.equal(rows.ahead.behind, "ahead");
+    assert.equal(result.data.checked, 5);
+    assert.equal(result.data.outdatedCount, 3);
+    assert.deepEqual(result.data.behindCounts, { major: 1, minor: 1, patch: 1 });
+  });
+
+  it("resolves a range value to the highest published version it allows", async () => {
+    mockRegistry(
+      { express: abbrev("express", "4.21.0", { "4.18.0": {}, "4.18.2": {}, "4.21.0": {} }) },
+      () => new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }),
+    );
+    const tool = findTool(analysisTools, "npm_outdated");
+    const result = (await tool.handler({ packages: { express: "^4.18.0" } })) as {
+      data: { packages: Array<{ requested: string; installed: string; latest: string; behind: string }> };
+    };
+    const row = result.data.packages[0];
+    assert.equal(row.requested, "^4.18.0", "the caller's input is echoed back verbatim");
+    assert.equal(row.installed, "4.21.0");
+    assert.equal(row.latest, "4.21.0");
+    assert.equal(row.behind, "none");
+  });
+
+  it("reports latest deprecation and installed deprecation separately", async () => {
+    mockRegistry(
+      {
+        request: abbrev("request", "2.88.2", {
+          "2.81.0": { deprecated: "old" },
+          "2.88.2": { deprecated: "request has been deprecated" },
+        }),
+      },
+      () => new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }),
+    );
+    const tool = findTool(analysisTools, "npm_outdated");
+    const result = (await tool.handler({ packages: { request: "2.81.0" } })) as {
+      data: {
+        packages: Array<{ latestDeprecated: string | false; installedDeprecated: string | false; behind: string }>;
+      };
+    };
+    const row = result.data.packages[0];
+    assert.equal(row.latestDeprecated, "request has been deprecated");
+    assert.equal(row.installedDeprecated, "old");
+    assert.equal(row.behind, "minor");
+  });
+
+  it("counts advisories with two batched POSTs (installed set, latest set) and maps a clean name to 0", async () => {
+    const bodies: Record<string, string[]>[] = [];
+    mockRegistry(
+      {
+        lodash: abbrev("lodash", "4.17.24", { "4.17.20": {}, "4.17.24": {} }),
+        clean: abbrev("clean", "1.0.0", { "1.0.0": {} }),
+      },
+      (body) => {
+        bodies.push(body);
+        const out: Record<string, unknown[]> = {};
+        if (body.lodash && body.lodash[0] === "4.17.20") out.lodash = [{ id: 1 }, { id: 2 }];
+        if (body.lodash && body.lodash[0] === "4.17.24") out.lodash = [{ id: 3 }];
+        return new Response(JSON.stringify(out), { status: 200, headers: { "Content-Type": "application/json" } });
+      },
+    );
+    const tool = findTool(analysisTools, "npm_outdated");
+    const result = (await tool.handler({ packages: { lodash: "4.17.20", clean: "1.0.0" } })) as {
+      data: {
+        auditReliable: boolean;
+        packages: Array<{ name: string; advisories: { installed: number | null; latest: number | null } }>;
+      };
+    };
+    assert.equal(result.data.auditReliable, true);
+    assert.equal(bodies.length, 2, "installed and latest are separate POSTs");
+    assert.deepEqual(bodies[0], { lodash: ["4.17.20"], clean: ["1.0.0"] });
+    assert.deepEqual(bodies[1], { lodash: ["4.17.24"], clean: ["1.0.0"] });
+    const rows = Object.fromEntries(result.data.packages.map((r) => [r.name, r]));
+    assert.deepEqual(rows.lodash.advisories, { installed: 2, latest: 1 });
+    assert.deepEqual(rows.clean.advisories, { installed: 0, latest: 0 });
+  });
+
+  it("leaves advisory counts null and reports auditReliable false when the advisory POST fails", async () => {
+    process.env.NPM_RETRY_BACKOFF_MS = "0";
+    try {
+      mockRegistry(
+        { lodash: abbrev("lodash", "4.17.24", { "4.17.20": {}, "4.17.24": {} }) },
+        () => new Response("upstream down", { status: 503 }),
+      );
+      const tool = findTool(analysisTools, "npm_outdated");
+      const result = (await tool.handler({ packages: { lodash: "4.17.20" } })) as {
+        data: {
+          auditReliable: boolean;
+          auditError?: string;
+          packages: Array<{ advisories: { installed: number | null; latest: number | null } }>;
+        };
+      };
+      assert.equal(result.data.auditReliable, false);
+      assert.ok(result.data.auditError);
+      assert.deepEqual(result.data.packages[0].advisories, { installed: null, latest: null });
+    } finally {
+      delete process.env.NPM_RETRY_BACKOFF_MS;
+    }
+  });
+
+  it("reports auditError on an empty-body advisory 2xx (translateError alone passes ok responses through)", async () => {
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/npm/v1/security/advisories/bulk")) {
+        return new Response("", { status: 200, headers: { "content-length": "0" } });
+      }
+      return new Response(JSON.stringify(abbrev("lodash", "4.17.24", { "4.17.20": {}, "4.17.24": {} })), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+    const tool = findTool(analysisTools, "npm_outdated");
+    const result = (await tool.handler({ packages: { lodash: "4.17.20" } })) as {
+      data: {
+        auditReliable: boolean;
+        auditError?: string;
+        packages: Array<{ advisories: { installed: number | null; latest: number | null } }>;
+      };
+    };
+    assert.equal(result.data.auditReliable, false);
+    assert.match(result.data.auditError ?? "", /empty body/);
+    assert.deepEqual(result.data.packages[0].advisories, { installed: null, latest: null });
+  });
+
+  it("sends one advisory POST when TWO packages are both up to date", async () => {
+    const bodies: Record<string, string[]>[] = [];
+    mockRegistry(
+      {
+        one: abbrev("one", "1.0.0", { "1.0.0": {} }),
+        two: abbrev("two", "2.0.0", { "2.0.0": {} }),
+      },
+      (body) => {
+        bodies.push(body);
+        return new Response(JSON.stringify({}), { status: 200, headers: { "Content-Type": "application/json" } });
+      },
+    );
+    const tool = findTool(analysisTools, "npm_outdated");
+    await tool.handler({ packages: { one: "1.0.0", two: "2.0.0" } });
+    assert.equal(bodies.length, 1, "identical bodies for two packages share one POST");
+    assert.deepEqual(bodies[0], { one: ["1.0.0"], two: ["2.0.0"] });
+  });
+
+  it("resolves a scoped package name in npm_outdated", async () => {
+    mockRegistry(
+      { "@types/node": abbrev("@types/node", "26.0.0", { "20.0.0": {}, "26.0.0": {} }) },
+      () => new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }),
+    );
+    const tool = findTool(analysisTools, "npm_outdated");
+    const result = (await tool.handler({ packages: { "@types/node": "20.0.0" } })) as {
+      data: { packages: Array<{ name: string; latest: string; behind: string }> };
+    };
+    assert.equal(result.data.packages[0].name, "@types/node");
+    assert.equal(result.data.packages[0].latest, "26.0.0");
+    assert.equal(result.data.packages[0].behind, "major");
+  });
+
+  it("keeps a failed package row with its error while the other rows resolve", async () => {
+    process.env.NPM_RETRY_BACKOFF_MS = "0";
+    try {
+      mockRegistry(
+        { express: abbrev("express", "4.21.0", { "4.18.2": {}, "4.21.0": {} }) },
+        () => new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }),
+      );
+      const tool = findTool(analysisTools, "npm_outdated");
+      const result = (await tool.handler({ packages: { express: "4.18.2", "no-such-pkg-zzz": "1.0.0" } })) as {
+        ok: boolean;
+        data: {
+          packages: Array<{
+            name: string;
+            error?: string;
+            behind: string;
+            advisories: { installed: number | null; latest: number | null };
+          }>;
+        };
+      };
+      assert.equal(result.ok, true);
+      const rows = Object.fromEntries(result.data.packages.map((r) => [r.name, r]));
+      assert.equal(rows["no-such-pkg-zzz"].behind, "unknown");
+      assert.match(rows["no-such-pkg-zzz"].error ?? "", /Not found|404/);
+      assert.equal(rows.express.behind, "minor");
+      // The failed row was never audited: its counts stay null, while the
+      // resolved row gets a real 0 from the advisory POST.
+      assert.deepEqual(rows.express.advisories, { installed: 0, latest: 0 });
+      assert.deepEqual(rows["no-such-pkg-zzz"].advisories, { installed: null, latest: null });
+    } finally {
+      delete process.env.NPM_RETRY_BACKOFF_MS;
+    }
+  });
+
+  it("sends one advisory POST when every package is up to date (installed === latest)", async () => {
+    const bodies: Record<string, string[]>[] = [];
+    mockRegistry({ current: abbrev("current", "1.2.3", { "1.2.3": {} }) }, (body) => {
+      bodies.push(body);
+      return new Response(JSON.stringify({}), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    const tool = findTool(analysisTools, "npm_outdated");
+    const result = (await tool.handler({ packages: { current: "1.2.3" } })) as {
+      data: {
+        auditReliable: boolean;
+        packages: Array<{ advisories: { installed: number | null; latest: number | null } }>;
+      };
+    };
+    assert.equal(bodies.length, 1, "identical bodies share one POST");
+    assert.deepEqual(bodies[0], { current: ["1.2.3"] });
+    assert.equal(result.data.auditReliable, true);
+    assert.deepEqual(result.data.packages[0].advisories, { installed: 0, latest: 0 });
+  });
+
+  it("marks rows that never got a limiter slot before the 60s deadline as truncated", async () => {
+    // 11 packages: the limiter (10 in flight) queues the 11th behind the first
+    // 10. The first packument fetch to COMPLETE advances Date.now by 61s (it is
+    // async — a real setTimeout — so every row is queued before any response
+    // lands). When the 11th then acquires its slot, the deadline has passed.
+    // If the check sat BEFORE runLimited (at queue time, before any clock
+    // advance), all 11 would pass the check and nothing would be truncated.
+    const packuments: Record<string, unknown> = {};
+    for (let i = 0; i < 11; i++) {
+      packuments[`pkg-${i}`] = abbrev(`pkg-${i}`, "1.0.0", { "1.0.0": {} });
+    }
+    const realNow = Date.now;
+    let advanced = false;
+    try {
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith("/npm/v1/security/advisories/bulk")) {
+          return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        const name = decodeURIComponent(url.split("/").pop() ?? "");
+        await new Promise((r) => setTimeout(r, 1));
+        if (!advanced) {
+          advanced = true;
+          const base = realNow();
+          Date.now = () => base + 61_000;
+        }
+        return new Response(JSON.stringify(packuments[name]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as typeof fetch;
+      const tool = findTool(analysisTools, "npm_outdated");
+      const input = Object.fromEntries(Object.keys(packuments).map((n) => [n, "1.0.0"]));
+      const result = (await tool.handler({ packages: input })) as {
+        data: { truncated?: boolean; packages: Array<{ name: string; error?: string }> };
+      };
+      assert.equal(result.data.truncated, true);
+      const truncatedRows = result.data.packages.filter((r) => /time budget expired/.test(r.error ?? ""));
+      assert.equal(truncatedRows.length, 1, "the queued 11th row is reported as not checked");
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  it("rejects an empty or whitespace-only installed version up front (400), not as a silent 'up to date'", async () => {
+    let fetched = false;
+    globalThis.fetch = (async () => {
+      fetched = true;
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+    const tool = findTool(analysisTools, "npm_outdated");
+    for (const installed of ["", "   "]) {
+      const result = (await tool.handler({ packages: { express: installed } })) as {
+        ok: boolean;
+        status: number;
+        error: string;
+      };
+      assert.equal(result.ok, false, `should reject ${JSON.stringify(installed)}`);
+      assert.equal(result.status, 400);
+      assert.match(result.error, /Installed version for "express" is empty/);
+    }
+    assert.equal(fetched, false, "must not hit the registry");
+  });
+
+  it("degrades a row whose packument came back as an empty 2xx body instead of throwing", async () => {
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/npm/v1/security/advisories/bulk")) {
+        return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response("", { status: 200, headers: { "content-length": "0" } });
+    }) as typeof fetch;
+    const tool = findTool(analysisTools, "npm_outdated");
+    const result = (await tool.handler({ packages: { express: "4.18.2" } })) as {
+      ok: boolean;
+      data: { packages: Array<{ error?: string; behind: string }> };
+    };
+    assert.equal(result.ok, true);
+    assert.equal(result.data.packages[0].behind, "unknown");
+    assert.match(result.data.packages[0].error ?? "", /empty body/);
+  });
+
+  it("rejects an empty map and an invalid package name with 400 before any fetch", async () => {
+    const tool = findTool(analysisTools, "npm_outdated");
+    const empty = (await tool.handler({ packages: {} })) as { ok: boolean; status: number; error: string };
+    assert.equal(empty.ok, false);
+    assert.equal(empty.status, 400);
+    const bad = (await tool.handler({ packages: { "bad name!": "1.0.0" } })) as {
+      ok: boolean;
+      status: number;
+      error: string;
+    };
+    assert.equal(bad.ok, false);
+    assert.equal(bad.status, 400);
+    assert.match(bad.error, /Invalid package name/);
+  });
+});
+
 // ─── Registry ───
 
 describe("Registry handlers", () => {
@@ -2227,6 +2809,17 @@ describe("Types handler", () => {
     assert.equal(result.data.builtinTypes, false);
     assert.ok(result.data.typesPackage);
     assert.equal(result.data.typesPackage!.name, "@types/express");
+  });
+
+  it("npm_types install advice names both npm and oam", async () => {
+    mockFetchMulti({
+      "/express/latest": { name: "express", version: "4.18.2", dist: { shasum: "abc", tarball: "t" } },
+      "/@types%2Fexpress": { name: "@types/express", "dist-tags": { latest: "4.17.21" }, versions: {} },
+    });
+    const tool = findTool(packageTools, "npm_types");
+    const result = (await tool.handler({ name: "express" })) as { data: { recommendation: string } };
+    assert.match(result.data.recommendation, /npm install -D @types\/express/);
+    assert.match(result.data.recommendation, /oam add -D @types\/express/);
   });
 
   it("npm_types detects built-in types field", async () => {

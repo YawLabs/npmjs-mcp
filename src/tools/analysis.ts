@@ -1,7 +1,18 @@
 import { z } from "zod";
-import { type ApiResponse, downloadsGet, encPkg, registryGet, registryPost, validatePackageName } from "../api.js";
+import {
+  type ApiResponse,
+  createLimiter,
+  downloadsGet,
+  encPkg,
+  maxSatisfying,
+  registryGet,
+  registryGetAbbreviated,
+  registryPost,
+  validatePackageName,
+  versionLag,
+} from "../api.js";
 import { emptyBodyError, translateError } from "../errors.js";
-import type { Packument } from "../types.js";
+import type { AbbreviatedPackument, Packument } from "../types.js";
 
 interface DownloadPoint {
   downloads: number;
@@ -9,6 +20,13 @@ interface DownloadPoint {
   end: string;
   package: string;
 }
+
+/**
+ * Wall-clock ceiling for npm_outdated's per-package fan-out. Same rationale as
+ * dependencies.ts: a wide set on a slow registry returns what it found, flagged
+ * `truncated`, instead of a call that never answers.
+ */
+const FANOUT_BUDGET_MS = 60_000;
 
 export const analysisTools = [
   {
@@ -368,6 +386,245 @@ export const analysisTools = [
           avgDaysBetweenReleases: avgGap,
           longestGap: maxGap,
           recentReleases: releases,
+        },
+      } as ApiResponse;
+    },
+  },
+  {
+    name: "npm_outdated",
+    description:
+      "Compare installed package versions against the registry — how far behind `latest` each one is (major/minor/patch, compared on the numeric triple only, so a prerelease suffix is ignored), the newest version a caret range from the installed version allows (`wanted`), deprecation, and whether the installed or latest version has open advisories. " +
+      "The caller supplies the installed versions (from package.json / the lockfile); the server never reads files. " +
+      "Each row echoes the caller's input as `requested` and compares `installed` (the resolved exact version when the input was a range). " +
+      "A row with `error` has `behind: 'unknown'`, null `wanted` and null `advisories` (it was never audited). " +
+      "Issues one abbreviated packument fetch per package (10 in flight) plus up to two batched advisory POSTs (one when every installed version equals latest), capped at 60s.",
+    annotations: {
+      title: "Check outdated packages",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+    inputSchema: z.object({
+      packages: z
+        .record(z.string(), z.string())
+        .describe(
+          'Installed versions to compare, as { "package": "version" }, e.g. { "lodash": "4.17.20", "express": "4.18.2" }. An exact version is compared as-is; a range (e.g. "^4.17.0") resolves to the highest published version it allows.',
+        ),
+    }),
+    handler: async (input: { packages: Record<string, string> }) => {
+      const entries = Object.entries(input.packages);
+      if (entries.length === 0) {
+        return { ok: false, status: 400, error: "packages must contain at least one package name." };
+      }
+      // Validate every name up front so a malformed one returns a clean 400
+      // instead of an uncaught throw from encPkg inside the fan-out. An empty
+      // or whitespace-only installed version is rejected here too: left alone
+      // it would reach maxSatisfying as "" and resolve to the highest
+      // published version, reporting a package as up to date on no information.
+      for (const [name, installed] of entries) {
+        const nameErr = validatePackageName(name);
+        if (nameErr) return { ok: false, status: 400, error: nameErr };
+        if (installed.trim() === "") {
+          return {
+            ok: false,
+            status: 400,
+            error: `Installed version for "${name}" is empty. Pass an exact version or a range (e.g. "4.18.2", "^4.18.0").`,
+          };
+        }
+      }
+
+      const runLimited = createLimiter(10);
+      const deadline = Date.now() + FANOUT_BUDGET_MS;
+      let truncated = false;
+
+      type Row = {
+        name: string;
+        /** The caller's input verbatim — echoes a range like "^4.18.0" back. */
+        requested: string;
+        /** The version compared: `requested` resolved to an exact published version when it was a range. */
+        installed: string;
+        latest: string | null;
+        wanted: string | null;
+        behind: "major" | "minor" | "patch" | "none" | "ahead" | "unknown";
+        latestDeprecated: string | false;
+        installedDeprecated: string | false;
+        advisories: { installed: number | null; latest: number | null };
+        error?: string;
+      };
+
+      const rowWithError = (
+        name: string,
+        requested: string,
+        error: string,
+        latest: string | null = null,
+        installed: string = requested,
+      ): Row => ({
+        name,
+        requested,
+        installed,
+        latest,
+        wanted: null,
+        behind: "unknown",
+        latestDeprecated: false,
+        installedDeprecated: false,
+        advisories: { installed: null, latest: null },
+        error,
+      });
+
+      const rows: Row[] = await Promise.all(
+        entries.map(async ([name, installed]): Promise<Row> => {
+          // The deadline is checked INSIDE the limiter slot, after the task
+          // has actually started. Checking it before `runLimited` tested the
+          // start time of every row (all the same millisecond), so the 60s
+          // budget could never fire. Queued work that never gets a slot before
+          // the deadline is marked truncated rather than run.
+          return runLimited(async (): Promise<Row> => {
+            if (Date.now() > deadline) {
+              truncated = true;
+              return rowWithError(name, installed, "not checked (time budget expired)");
+            }
+            const res = await registryGetAbbreviated<AbbreviatedPackument>(`/${encPkg(name)}`);
+            if (!res.ok) {
+              return rowWithError(
+                name,
+                installed,
+                translateError(res, { pkg: name, op: "outdated" }).error ?? "fetch failed",
+              );
+            }
+            const pkg = res.data;
+            if (!pkg) {
+              return rowWithError(name, installed, emptyBodyError({ pkg: name, op: "outdated" }).error);
+            }
+            const latest = pkg["dist-tags"]?.latest ?? null;
+            const available = Object.keys(pkg.versions ?? {});
+            // `requestedTrimmed` is normally an exact version; a range (as in
+            // package.json) resolves to the highest published version it allows,
+            // the same resolution npm dep trees use for a dependency entry.
+            const requestedTrimmed = installed.trim();
+            const exact = available.includes(requestedTrimmed);
+            const resolvedInstalled = exact ? requestedTrimmed : (maxSatisfying(available, requestedTrimmed) ?? null);
+            if (resolvedInstalled === null) {
+              return rowWithError(name, installed, `No published version matches "${installed}".`, latest);
+            }
+            if (latest === null) {
+              return rowWithError(
+                name,
+                installed,
+                "Registry returned no dist-tags.latest for this package.",
+                null,
+                resolvedInstalled,
+              );
+            }
+            // `wanted` is the newest version a caret range from the installed
+            // version allows. A prerelease installed version keeps its own
+            // triple: ^1.2.3-beta.1 is >=1.2.3-beta.1 <2.0.0, and the range
+            // parser treats prereleases at the same triple as eligible.
+            const wanted = maxSatisfying(available, `^${resolvedInstalled}`);
+            return {
+              name,
+              requested: installed,
+              installed: resolvedInstalled,
+              latest,
+              wanted,
+              behind: versionLag(resolvedInstalled, latest) ?? "unknown",
+              latestDeprecated: pkg.versions[latest]?.deprecated ?? false,
+              installedDeprecated: pkg.versions[resolvedInstalled]?.deprecated ?? false,
+              advisories: { installed: null, latest: null },
+            };
+          });
+        }),
+      );
+
+      // Advisory counts, one batched POST for installed versions and one for
+      // latest versions. The bulk endpoint returns the UNION of advisories
+      // across the versions sent for a name (measured on lodash: 4.17.20 alone
+      // -> 4, 4.17.21 alone -> 2, both -> 4), so installed and latest cannot
+      // share a request without over-reporting one of them. When the two
+      // bodies are identical (every package up to date) one POST is sent and
+      // its counts serve both fields. A name absent from the response has zero
+      // advisories; a failed POST leaves the counts null with auditReliable
+      // false. A row carrying `error` was never audited, so its counts stay null.
+      const installedBody: Record<string, string[]> = {};
+      const latestBody: Record<string, string[]> = {};
+      for (const row of rows) {
+        if (row.error) continue;
+        installedBody[row.name] = [row.installed];
+        latestBody[row.name] = [row.latest ?? row.installed];
+      }
+      const installedNames = Object.keys(installedBody);
+      const latestNames = Object.keys(latestBody);
+      const sameBody =
+        installedNames.length === latestNames.length &&
+        installedNames.every((name) => latestBody[name]?.[0] === installedBody[name][0]);
+
+      const audit = async (
+        body: Record<string, string[]>,
+      ): Promise<{ reliable: boolean; counts: Map<string, number>; error?: string }> => {
+        const res = await registryPost<Record<string, unknown[]>>("/-/npm/v1/security/advisories/bulk", body);
+        if (!res.ok) {
+          return {
+            reliable: false,
+            counts: new Map(),
+            error: translateError(res, { op: "outdated advisories" }).error,
+          };
+        }
+        if (!res.data) {
+          // A 2xx with no body: translateError passes an ok response through
+          // unchanged, so its error would be undefined. Match the rest of the
+          // codebase and report the empty body.
+          return {
+            reliable: false,
+            counts: new Map(),
+            error: emptyBodyError({ op: "outdated advisories" }).error,
+          };
+        }
+        const counts = new Map<string, number>();
+        for (const name of Object.keys(body)) {
+          const list = res.data[name];
+          counts.set(name, Array.isArray(list) ? list.length : 0);
+        }
+        return { reliable: true, counts };
+      };
+
+      let installedAudit: { reliable: boolean; counts: Map<string, number>; error?: string } = {
+        reliable: true,
+        counts: new Map(),
+      };
+      let latestAudit = installedAudit;
+      if (installedNames.length > 0) {
+        // Installed and latest are independent requests; run them together
+        // when the bodies differ. When identical (every package up to date),
+        // one request serves both.
+        if (sameBody) {
+          installedAudit = await audit(installedBody);
+          latestAudit = installedAudit;
+        } else {
+          [installedAudit, latestAudit] = await Promise.all([audit(installedBody), audit(latestBody)]);
+        }
+      }
+      for (const row of rows) {
+        if (row.error) continue;
+        row.advisories = {
+          installed: installedAudit.reliable ? (installedAudit.counts.get(row.name) ?? 0) : null,
+          latest: latestAudit.reliable ? (latestAudit.counts.get(row.name) ?? 0) : null,
+        };
+      }
+
+      const behind = (kind: Row["behind"]) => rows.filter((r) => r.behind === kind).length;
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          checked: rows.length,
+          outdatedCount: behind("major") + behind("minor") + behind("patch"),
+          behindCounts: { major: behind("major"), minor: behind("minor"), patch: behind("patch") },
+          auditReliable: installedAudit.reliable && latestAudit.reliable,
+          ...(installedAudit.error || latestAudit.error
+            ? { auditError: installedAudit.error ?? latestAudit.error }
+            : {}),
+          ...(truncated ? { truncated: true } : {}),
+          packages: rows,
         },
       } as ApiResponse;
     },

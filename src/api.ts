@@ -720,3 +720,25 @@ export function versionsSatisfying(versions: string[], range: string): string[] 
   const compiled = compileRange(range);
   return versions.filter((v) => versionSatisfiesCompiled(v, compiled) !== null);
 }
+
+/**
+ * Classify how `current` sits against `latest` on the major.minor.patch
+ * triple: "none" when equal, "patch" / "minor" / "major" when `current` is
+ * behind on that component (the highest differing component wins), "ahead"
+ * when `current` is greater than `latest` (so an upgrade is not the answer).
+ * Returns null when either string does not start with N.N.N.
+ *
+ * Compares the numeric triple only: a prerelease suffix is ignored, so
+ * `2.0.0-beta.1` against `1.0.0` reads as "ahead".
+ */
+export function versionLag(current: string, latest: string): "major" | "minor" | "patch" | "none" | "ahead" | null {
+  const a = parseSemver(current);
+  const b = parseSemver(latest);
+  if (!a || !b) return null;
+  const c = cmpSemver(a, b);
+  if (c === 0) return "none";
+  if (c > 0) return "ahead";
+  if (a[0] !== b[0]) return "major";
+  if (a[1] !== b[1]) return "minor";
+  return "patch";
+}

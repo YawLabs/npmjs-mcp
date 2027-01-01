@@ -35,6 +35,14 @@ export interface VersionDoc {
   deprecated?: string;
   types?: string;
   typings?: string;
+  /** Executable map (`name -> path`), or a single path string. */
+  bin?: Record<string, string> | string;
+  /** All declared package.json scripts. Only preinstall/install/postinstall run at install time. */
+  scripts?: Record<string, string>;
+  /** True when the package ships a binding.gyp; npm falls back to scripts.install running node-gyp. */
+  gypfile?: boolean;
+  /** Module format: "module" (ESM) or "commonjs"; absent means Node's default. */
+  type?: string;
   _npmUser?: { name: string; email?: string };
 }
 
@@ -78,6 +86,8 @@ export interface AbbreviatedPackument {
       devDependencies?: Record<string, string>;
       peerDependencies?: Record<string, string>;
       optionalDependencies?: Record<string, string>;
+      /** Present (a string) when this version is deprecated; absent otherwise. */
+      deprecated?: string;
     }
   >;
 }

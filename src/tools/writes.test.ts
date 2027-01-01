@@ -1982,4 +1982,23 @@ describe("npm_ops_playbook", () => {
     assert.doesNotMatch(description, /causes 422 errors|422s, first verify/);
     assert.match(description, /HTTP 400/);
   });
+
+  it("points outdated checks at npm_outdated and carries the oam install/upgrade recipes", async () => {
+    const tool = findTool(registryTools, "npm_ops_playbook");
+    const result = (await tool.handler({})) as {
+      data: {
+        read: Record<string, string>;
+        oam: Record<string, string>;
+      };
+    };
+    assert.equal(result.data.read.outdated, "mcp_tool: npm_outdated");
+    assert.match(result.data.oam.install, /oam add -D <pkg>/);
+    assert.match(result.data.oam.upgrade, /oam update/);
+    assert.match(result.data.oam.upgrade, /never edits package\.json/);
+    assert.match(result.data.oam.upgrade, /npm_outdated/);
+    assert.match(result.data.oam.checkFirst, /oam trust add <pkg>/);
+    assert.match(result.data.oam.checkFirst, /--allow-scripts=<pkg>/);
+    assert.match(result.data.oam.checkFirst, /OAM_ENABLE_NATIVE_ADDONS=1/);
+    assert.match(result.data.oam.limits, /workspaces/);
+  });
 });

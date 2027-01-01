@@ -100,6 +100,7 @@ export const registryTools = [
           view: "mcp_tool: npm_package",
           downloads: "mcp_tool: npm_downloads",
           securityAudit: "mcp_tool: npm_audit",
+          outdated: "mcp_tool: npm_outdated",
           auth: "none required",
         },
         write: {
@@ -161,6 +162,16 @@ export const registryTools = [
             "For everything else, and whenever the error names one: the human runs the npm CLI equivalent in their own terminal and answers the one-time-password prompt (or passes --otp=<code>).",
           ],
           who: "End user runs in their terminal — MCP server cannot answer an OTP prompt.",
+        },
+        oam: {
+          what: "oam (https://oamjs.org) is the TypeScript runtime this server prefers to run on; its `oam add` / `oam install` / `oam update` / `oam remove` read and write npm's package.json and package-lock.json (lockfileVersion 3), so a project using oam still installs from the npm registry.",
+          install: "oam add <pkg> (or oam add -D <pkg> for devDependencies) — the oam equivalent of npm install.",
+          upgrade:
+            "oam update [pkg...] moves a package only to the newest version its existing package.json range allows and never edits package.json; widen a range with oam add <pkg>@<range>. Check installed versions against latest first with npm_outdated.",
+          checkFirst:
+            "npm_version reports installScripts and oamNotes: oam skips preinstall/install/postinstall scripts unless the package is trusted (oam trust add <pkg>) or allowed for one run (oam install --allow-scripts=<pkg>), and its N-API native-addon loading is off by default (OAM_ENABLE_NATIVE_ADDONS=1).",
+          limits:
+            "Registry packages only — git, remote-tarball and file: specs, npm: aliases, and projects with package.json `workspaces` are refused by oam.",
         },
       },
     }),

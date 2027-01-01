@@ -7,7 +7,7 @@
  * itself (`dist/index.js`) is runtime-agnostic -- a pre-bundled ESM file using
  * only `node:` builtins that oam implements -- so neither path changes
  * behavior. Verified against the real MCP surface on both: initialize,
- * tools/list (64 tools), and a live registry call all return identically.
+ * tools/list (65 tools), and a live registry call all return identically.
  *
  * WHY THE FALLBACK COSTS NOTHING
  * The fallback does NOT re-exec node. npm already started a node process to

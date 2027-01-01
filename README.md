@@ -8,7 +8,7 @@ One click adds this to your local Yaw MCP config so it's available in every Yaw 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![GitHub stars](https://img.shields.io/github/stars/YawLabs/npmjs-mcp)](https://github.com/YawLabs/npmjs-mcp/stargazers)
 
-**Run npm registry operations from Claude Code, Cursor, and any MCP client.** 64 tools covering the full registry surface: package intelligence, security audits, dependency analysis, org/team management, and the write ops that normally fight you locally (`npm deprecate`, `npm dist-tag`, `npm owner`, `npm unpublish`).
+**Run npm registry operations from Claude Code, Cursor, and any MCP client.** 65 tools covering the full registry surface: package intelligence, security audits, dependency analysis, org/team management, and the write ops that normally fight you locally (`npm deprecate`, `npm dist-tag`, `npm owner`, `npm unpublish`).
 
 Built and maintained by [Yaw Labs](https://yaw.sh).
 
@@ -16,7 +16,7 @@ Built and maintained by [Yaw Labs](https://yaw.sh).
 
 Other npm MCP servers wrap `npm search` and call it done. This one doesn't.
 
-- **Full registry HTTP surface** — 64 tools across reads, writes, orgs, teams, hooks, provenance, trusted publishers, and ops health. Not just `npm view`.
+- **Full registry HTTP surface** — 65 tools across reads, writes, orgs, teams, hooks, provenance, trusted publishers, and ops health. Not just `npm view`.
 - **Write ops that actually work in agents** — `npm_deprecate`, `npm_undeprecate`, `npm_dist_tag_set`, `npm_unpublish_version` go directly to the HTTP API with a Granular Access Token that has 2FA bypass. No 2FA prompts, no `--otp` hunts, no `ENEEDAUTH` from a session-bound `.npmrc`. (Since 2026-07-31 npm requires an interactive 2FA challenge for owner, access, team membership and grant, org membership and token changes even with 2FA bypass; for those tools the error names the exact `npm` command a human runs.)
 - **Agent-aware failure surfacing** — `npm_check_auth` and `npm_publish_preflight` detect a non-interactive context and hand back a human-runnable command, and every write error names what was sent and the npm CLI equivalent, instead of looping on unrecoverable errors.
 - **Safety by default** — `npm_unpublish_*` requires `confirm: true`. `npm_owner_remove` blocks you from locking yourself out. `npm_deprecate` rejects a message over the registry's 1024-character limit before sending it.
@@ -107,7 +107,7 @@ That's it. Now ask your AI assistant:
 
 ### Runtime
 
-The server ships a launcher that prefers the [oam](https://oamjs.org) runtime and falls back to Node. The server itself is a pre-bundled ESM file using only `node:` builtins, so **both paths behave identically** — verified against the full MCP surface (handshake, all 64 tools, live registry calls) on each.
+The server ships a launcher that prefers the [oam](https://oamjs.org) runtime and falls back to Node. The server itself is a pre-bundled ESM file using only `node:` builtins, so **both paths behave identically** — verified against the full MCP surface (handshake, all 65 tools, live registry calls) on each.
 
 **oam 0.29.0, the latest release, is the minimum.** The launcher asks every oam binary it can find for its version and runs the newest one at or above it, never serves on an older oam, and falls back to Node when there is none (`NPMJS_MCP_RUNTIME=oam` turns that into a hard error). See [Configuration](#configuration) for the details.
 
@@ -153,18 +153,18 @@ It is not the default because an incomplete grant fails silently rather than lou
 
 Use the same JSON block shown above in any of these.
 
-## Tools (64)
+## Tools (65)
 
 ### Search (1)
 - **npm_search** — Search the npm registry with qualifiers (keywords, author, scope).
 
 ### Packages (6)
 - **npm_package** — Metadata: description, dist-tags, maintainers, license, repository.
-- **npm_version** — Detailed metadata for a specific version.
+- **npm_version** — Detailed metadata for a specific version, including bin commands, module type, install-phase scripts (`preinstall` / `install` / `postinstall`), `gypfile`, and `oamNotes`: what `oam install` would skip (untrusted lifecycle scripts) or whether the package is a native addon (oam's N-API loading is off by default).
 - **npm_versions** — All published versions with dates.
 - **npm_readme** — README content.
 - **npm_dist_tags** — Dist-tags (latest, next, beta, etc).
-- **npm_types** — TypeScript type support (built-in types or `@types/*`).
+- **npm_types** — TypeScript type support (built-in types or `@types/*`); install advice names both `npm install -D` and `oam add -D`.
 
 ### Dependencies (3)
 - **npm_dependencies** — Dependency lists (prod, dev, peer, optional).
@@ -174,7 +174,7 @@ Use the same JSON block shown above in any of these.
 ### Downloads (4)
 - **npm_downloads** — Total download count for a period.
 - **npm_downloads_range** — Daily download breakdown.
-- **npm_downloads_bulk** — Compare downloads for up to 128 packages.
+- **npm_downloads_bulk** — Compare downloads for up to 128 packages. Scoped packages (`@scope/name`) are fetched individually (10 in flight, 60s budget); a missing one maps to `null`, a failed one to `{ error }`.
 - **npm_version_downloads** — Per-version download counts.
 
 ### Security (3)
@@ -182,16 +182,17 @@ Use the same JSON block shown above in any of these.
 - **npm_audit_deep** — Full audit with CVSS scores, CWEs, fix recommendations.
 - **npm_signing_keys** — Registry ECDSA signing keys.
 
-### Analysis (4)
+### Analysis (5)
 - **npm_compare** — Compare 2–5 packages side-by-side.
 - **npm_health** — Maintenance, downloads, security, deprecation summary.
+- **npm_outdated** — Compare installed versions against the registry: how far behind `latest` (major/minor/patch, numeric triple only), the newest version a caret range allows, deprecation, and advisories on the installed vs latest version. The caller supplies the installed versions; no file is read. Each row echoes the input as `requested` and compares `installed` (the resolved exact version when the input was a range). A row with `error` has `behind: 'unknown'` and null `wanted` / `advisories`.
 - **npm_maintainers** — Maintainers and publish history.
 - **npm_release_frequency** — Release cadence and gaps.
 
 ### Registry (3)
 - **npm_registry_stats** — Total npm-wide download counts.
 - **npm_recent_changes** — Recent publishes from the CouchDB changes feed.
-- **npm_ops_playbook** — Canonical recipes for npm operations. **Call this first** when unsure which tool to use.
+- **npm_ops_playbook** — Canonical recipes for npm operations, including the oam equivalents (`oam add`, `oam update`) and what to check before installing on oam. **Call this first** when unsure which tool to use.
 
 ### Provenance & trust (2)
 - **npm_provenance** — Sigstore attestations (SLSA, publish).
@@ -275,6 +276,15 @@ Call `npm_ops_playbook` at the start of any session to get the up-to-date matrix
 
 For a quick check across several packages at once, `npm_audit` takes the
 name-to-versions map directly: `npm_audit({ packages: { lodash: ["4.17.20"] } })`.
+
+### Check what is outdated
+
+```
+> "Which of these dependencies are behind, and what would oam update take me to?"
+→ npm_outdated({ packages: { lodash: "4.17.20", express: "4.18.2" } })
+```
+
+Each row reports `behind` (`major` / `minor` / `patch` / `none` / `ahead` / `unknown`), `wanted` (the newest version a caret range from the installed one allows), deprecation on both the installed and latest versions, and advisory counts for each.
 
 ### Deprecate a package
 

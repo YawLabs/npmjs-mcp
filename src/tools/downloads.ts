@@ -1,6 +1,16 @@
 import { z } from "zod";
-import { downloadsGet, encPkg, validatePackageName, validatePeriod } from "../api.js";
-import { translateError } from "../errors.js";
+import { createLimiter, downloadsGet, encPkg, validatePackageName, validatePeriod } from "../api.js";
+import { emptyBodyError, translateError } from "../errors.js";
+
+/** Wall-clock ceiling for the scoped-package fallback fan-out (see npm_downloads_bulk). */
+const FANOUT_BUDGET_MS = 60_000;
+
+interface DownloadPoint {
+  downloads: number;
+  start: string;
+  end: string;
+  package: string;
+}
 
 export const downloadTools = [
   {
@@ -64,7 +74,9 @@ export const downloadTools = [
     name: "npm_downloads_bulk",
     description:
       "Compare download counts for multiple packages over a period. Up to 128 packages. " +
-      "Scoped packages (@scope/name) are NOT supported by the bulk endpoint — call npm_downloads separately for each scoped package.",
+      "Unscoped names go through the downloads bulk endpoint. Scoped packages (@scope/name) are not accepted by that endpoint, so each one is fetched individually (10 in flight, 60s budget). " +
+      "Returns an object keyed by package name in input order: a download point, null for a package that does not exist, or { error } for a scoped package that could not be fetched or was skipped after the 60s budget ran out. " +
+      "A failed unscoped bulk request fails the whole call (except a single name's 404, which maps to null).",
     annotations: {
       title: "Bulk download comparison",
       readOnlyHint: true,
@@ -73,7 +85,7 @@ export const downloadTools = [
       openWorldHint: true,
     },
     inputSchema: z.object({
-      packages: z.array(z.string()).min(1).max(128).describe("Array of package names to compare (unscoped only)"),
+      packages: z.array(z.string()).min(1).max(128).describe("Array of package names to compare (unscoped or scoped)"),
       period: z.string().optional().describe("Period (default: 'last-week')"),
     }),
     handler: async (input: { packages: string[]; period?: string }) => {
@@ -88,22 +100,82 @@ export const downloadTools = [
         if (nameErr) return { ok: false, status: 400, error: nameErr };
       }
 
-      // The downloads bulk endpoint silently 404s on scoped packages — reject
-      // upfront with an actionable message rather than masking it as "not found".
+      const unscoped = input.packages.filter((p) => !p.startsWith("@"));
       const scoped = input.packages.filter((p) => p.startsWith("@"));
-      if (scoped.length > 0) {
-        return {
-          ok: false,
-          status: 400,
-          error:
-            `npm_downloads_bulk does not support scoped packages (received: ${scoped.join(", ")}). ` +
-            `Call npm_downloads separately for each scoped package.`,
-        };
+
+      // Unscoped names: one request, as before. Measured response shapes:
+      // 2+ names -> a name-keyed map with null for each missing name;
+      // exactly one name -> a bare DownloadPoint object named by its `package`
+      // field; one missing name -> HTTP 404. Normalize to a name-keyed map so
+      // the merge below works for any count, and map that 404 to null for the
+      // single name. If a 404 ever arrives for 2+ names, fail the call rather
+      // than nulling every name — the endpoint's 404 names no package, so
+      // there is no safe per-name answer.
+      const bulkData = new Map<string, unknown>();
+      if (unscoped.length > 0) {
+        const names = unscoped.map((p) => encPkg(p)).join(",");
+        const res = await downloadsGet<unknown>(`/downloads/point/${period}/${names}`);
+        if (!res.ok) {
+          if (res.status === 404 && unscoped.length === 1) {
+            bulkData.set(unscoped[0], null);
+          } else {
+            return translateError(res, { op: `downloads_bulk ${period}` });
+          }
+        } else if (!res.data) {
+          return emptyBodyError({ op: `downloads_bulk ${period}` });
+        } else if (typeof res.data === "object") {
+          const data = res.data as Record<string, unknown>;
+          if (typeof data.package === "string" && typeof data.downloads === "number") {
+            bulkData.set(data.package, data);
+          } else {
+            for (const name of unscoped) bulkData.set(name, data[name] ?? null);
+          }
+        }
       }
 
-      const names = input.packages.map((p) => encPkg(p)).join(",");
-      const res = await downloadsGet(`/downloads/point/${period}/${names}`);
-      return res.ok ? res : translateError(res, { op: `downloads_bulk ${period}` });
+      // Scoped names: the bulk endpoint refuses them ("scoped packages are not
+      // currently supported in bulk lookups", HTTP 400 measured), while the
+      // single-package endpoint answers them. Fetch each one, bounded.
+      const runLimited = createLimiter(10);
+      const deadline = Date.now() + FANOUT_BUDGET_MS;
+      const scopedData = new Map<string, unknown>();
+      await Promise.all(
+        scoped.map(async (name) => {
+          // Deadline checked inside the limiter slot, so it reflects when this
+          // task actually starts rather than when it was queued.
+          await runLimited(() => {
+            if (Date.now() > deadline) {
+              scopedData.set(name, { error: `not checked: ${FANOUT_BUDGET_MS / 1000}s budget expired` });
+              return Promise.resolve();
+            }
+            return downloadsGet<DownloadPoint>(`/downloads/point/${period}/${encPkg(name)}`).then((res) => {
+              if (res.ok) {
+                scopedData.set(
+                  name,
+                  res.data ?? { error: emptyBodyError({ pkg: name, op: `downloads ${period}` }).error },
+                );
+                return;
+              }
+              // 404 means the package has no downloads record — the same null
+              // the bulk endpoint gives a missing unscoped name. Any other
+              // status is a failure we could not resolve, surfaced as
+              // { error }, not null.
+              if (res.status === 404) {
+                scopedData.set(name, null);
+                return;
+              }
+              scopedData.set(name, { error: translateError(res, { pkg: name, op: `downloads ${period}` }).error });
+            });
+          });
+        }),
+      );
+
+      // Keep the caller's order for the merged result.
+      const merged: Record<string, unknown> = {};
+      for (const name of input.packages) {
+        merged[name] = name.startsWith("@") ? scopedData.get(name) : (bulkData.get(name) ?? null);
+      }
+      return { ok: true, status: 200, data: merged };
     },
   },
   {

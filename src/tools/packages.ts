@@ -3,6 +3,41 @@ import { encPkg, registryGet, validatePackageName } from "../api.js";
 import { emptyBodyError, translateError } from "../errors.js";
 import type { Packument, VersionDoc } from "../types.js";
 
+/** The lifecycle phases npm (and oam) run at install time. `prepare` is not one of them. */
+const INSTALL_PHASES = ["preinstall", "install", "postinstall"] as const;
+
+/**
+ * Install-time script commands that mean the package builds or loads a native
+ * addon. Matched against the three install-phase script values only, so a repo's
+ * `build` / `test` script mentioning node-gyp does not count.
+ */
+const NATIVE_BUILD = /\b(node-gyp|prebuild-install|node-pre-gyp|node-gyp-build|cmake-js|prebuildify)\b/;
+
+/** Bin command names a package exposes; a string `bin` is named after the unscoped package name. */
+function binNames(name: string, bin: VersionDoc["bin"]): string[] {
+  if (!bin) return [];
+  if (typeof bin === "string") return [name.replace(/^@[^/]+\//, "")];
+  return Object.keys(bin);
+}
+
+/** Caveats for running the package on oam, derived only from registry metadata. */
+function oamNotes(name: string, v: VersionDoc, installScripts: string[]): string[] {
+  const notes: string[] = [];
+  if (installScripts.length > 0) {
+    notes.push(
+      `Declares ${installScripts.join(", ")} — oam install skips lifecycle scripts unless the package is trusted ` +
+        `(oam trust add ${name}) or allowed for one run (--allow-scripts=${name}).`,
+    );
+  }
+  const native = v.gypfile === true || installScripts.some((phase) => NATIVE_BUILD.test(v.scripts?.[phase] ?? ""));
+  if (native) {
+    notes.push(
+      "Native addon — oam's N-API loading is off by default and alpha (set OAM_ENABLE_NATIVE_ADDONS=1 to enable).",
+    );
+  }
+  return notes;
+}
+
 export const packageTools = [
   {
     name: "npm_package",
@@ -56,7 +91,8 @@ export const packageTools = [
   {
     name: "npm_version",
     description:
-      "Get detailed metadata for a specific version — dependencies, dist info, file count, size, deprecation status.",
+      "Get detailed metadata for a specific version — dependencies, dist info, file count, size, deprecation status, " +
+      "bin commands, module type, install-phase scripts, gypfile, and oam runtime notes (skipped lifecycle scripts, native addon).",
     annotations: {
       title: "Get version details",
       readOnlyHint: true,
@@ -75,6 +111,8 @@ export const packageTools = [
       if (!res.data) return emptyBodyError({ pkg: input.name, op: `version ${ver}` });
 
       const v = res.data;
+      const scripts = v.scripts ?? {};
+      const installScripts = INSTALL_PHASES.filter((phase) => typeof scripts[phase] === "string");
       return {
         ok: true,
         status: 200,
@@ -90,6 +128,11 @@ export const packageTools = [
           bugs: v.bugs,
           keywords: v.keywords,
           engines: v.engines,
+          type: v.type,
+          bin: binNames(v.name, v.bin),
+          gypfile: v.gypfile,
+          installScripts,
+          oamNotes: oamNotes(v.name, v, installScripts),
           dependencies: v.dependencies ?? {},
           devDependencies: v.devDependencies ?? {},
           peerDependencies: v.peerDependencies ?? {},
@@ -264,7 +307,7 @@ export const packageTools = [
       if (hasBuiltinTypes) {
         recommendation = "Built-in types included — no additional install needed.";
       } else if (hasTypesPackage) {
-        recommendation = `Install types separately: npm install -D ${typesPackage}`;
+        recommendation = `Install types separately: npm install -D ${typesPackage} (oam: oam add -D ${typesPackage})`;
       } else if (typesLookupReliable) {
         recommendation = "No TypeScript types available (built-in or @types).";
       } else {
